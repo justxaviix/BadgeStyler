@@ -22,6 +22,8 @@
 
 ## What BadgeStyler changes
 
+**Join our Discord for support:** https://discord.gg/nAEFne5KBK
+
 Choose the displayed tier name and artwork for four Discord achievement badges. BadgeStyler changes how they look; it does not change achievement statistics, progress, ownership or unlock status.
 
 Each category has ten tier appearances:
