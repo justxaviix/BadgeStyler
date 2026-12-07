@@ -33,7 +33,7 @@ Run the relevant tests and the type-check before sharing a change. Automated cor
 
 When proposing a change, include a short explanation of the problem or improvement and the checks you ran. For bug reports, include steps to reproduce and what you expected versus what happened. For feature ideas, describe the use case.
 
-There is not yet a public GitHub repository, issue tracker or contribution workflow. We will add project-specific reporting and pull request details when those are established; no branch or review conventions are set here.
+The public repository is [BadgeStyler on GitHub](https://github.com/justxaviix/BadgeStyler), with GitHub Issues and Pull Requests enabled. There is not yet a formal contribution workflow, and no branch or review conventions are set here.
 
 ## Licensing and attribution
 
