@@ -1,0 +1,25 @@
+﻿{
+  "name": "badge-styler",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "files": [
+    "src/core/badgeRegistry.ts",
+    "src/resources/artworkFiles.ts"
+  ],
+  "exports": {
+    "./core": "./src/core/badgeRegistry.ts",
+    "./resources": "./src/resources/artworkFiles.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node --test tests/core/badgeRegistry.test.ts tests/resources/artworkFiles.test.ts",
+    "typecheck": "tsc --project tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}
