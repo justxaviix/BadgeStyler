@@ -104,7 +104,7 @@ export function satisfiesSimpleNodeEngine(engine, actual) {
     return atLeastVersion(actual, minimum.join("."));
 }
 
-function execute(command, args, options = {}, spawn = spawnSync) {
+export function execute(command, args, options = {}, spawn = spawnSync) {
     const result = spawn(command, args, {
         cwd: options.cwd,
         env: options.replaceEnvironment ? options.env : { ...process.env, ...options.env },
@@ -118,7 +118,7 @@ function execute(command, args, options = {}, spawn = spawnSync) {
         const details = [result.stdout?.trim(), result.stderr?.trim()].filter(Boolean).join("\n");
         throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}${details ? `:\n${details}` : ""}`);
     }
-    return result.stdout.trim();
+    return options.preserveOutput ? result.stdout : result.stdout.trim();
 }
 
 function isolatedPackageManagerEnvironment(overrides, inheritedEnvironment = process.env) {
@@ -407,8 +407,8 @@ function validateToolchain(nodeVersion, npmVersion, npmConfigPaths) {
     return { node: actualNode, npm: actualNpm, pnpm: actualPnpm };
 }
 
-function runGit(args, cwd) {
-    return execute("git", args, { cwd });
+function runGit(args, cwd, options = {}) {
+    return execute("git", args, { cwd, ...options });
 }
 
 export function validateFullCommitSha(value, name) {
@@ -421,7 +421,7 @@ async function validateBadgeStylerSource(sourceDirectory, expectedSha) {
     if (gitRoot !== sourceDirectory) throw new Error(`BadgeStyler package root is not the Git checkout root: ${gitRoot}`);
     const actualSha = runGit(["rev-parse", "--verify", "HEAD"], sourceDirectory).toLowerCase();
     if (actualSha !== expectedSha) throw new Error(`BadgeStyler source SHA mismatch: expected ${expectedSha}, found ${actualSha}`);
-    const status = runGit(["status", "--porcelain=v1", "--untracked-files=all"], sourceDirectory);
+    const status = runGit(["status", "--porcelain=v1", "--untracked-files=all"], sourceDirectory, { preserveOutput: true });
     if (status) throw new Error(`BadgeStyler checkout is not clean at ${actualSha}; refusing to package uncommitted source:\n${status}`);
     const manifest = JSON.parse((await readFile(path.join(sourceDirectory, "package.json"), "utf8")).replace(/^\uFEFF/, ""));
     validatePackageManifest(manifest);
@@ -499,7 +499,7 @@ async function clonePinnedRepository(repository, expectedSha, checkoutDirectory,
     runGit(["checkout", "--detach", expectedSha], checkoutDirectory);
     const actualSha = runGit(["rev-parse", "--verify", "HEAD"], checkoutDirectory).toLowerCase();
     if (actualSha !== expectedSha) throw new Error(`${label} checkout SHA mismatch: expected ${expectedSha}, found ${actualSha}`);
-    const status = runGit(["status", "--porcelain=v1", "--untracked-files=all"], checkoutDirectory);
+    const status = runGit(["status", "--porcelain=v1", "--untracked-files=all"], checkoutDirectory, { preserveOutput: true });
     if (status) throw new Error(`Fresh ${label} checkout is not clean:\n${status}`);
     return checkoutDirectory;
 }
@@ -543,13 +543,23 @@ async function prepareEquicordDependency(equicordDirectory, archivePath, npmConf
     };
 }
 
-function validateEquicordWorkspaceChanges(equicordDirectory) {
-    const lines = runGit(["status", "--porcelain=v1", "--untracked-files=all"], equicordDirectory).split(/\r?\n/).filter(Boolean);
+export function parseGitPorcelainStatus(output) {
+    return output.split(/\r?\n/).filter(line => line.length > 0);
+}
+
+export function validateEquicordWorkspaceStatus(output) {
+    const lines = parseGitPorcelainStatus(output);
     for (const line of lines) {
+        if (line.length < 4) throw new Error(`Unexpected Equicord workspace change after staging: ${line}`);
         const filePath = line.slice(3).replaceAll("\\", "/");
         if (filePath === "package.json" || filePath === "pnpm-lock.yaml" || filePath.startsWith("src/userplugins/badgeStyler/")) continue;
         throw new Error(`Unexpected Equicord workspace change after staging: ${line}`);
     }
+}
+
+function validateEquicordWorkspaceChanges(equicordDirectory) {
+    const output = runGit(["status", "--porcelain=v1", "--untracked-files=all"], equicordDirectory, { preserveOutput: true });
+    validateEquicordWorkspaceStatus(output);
 }
 
 async function listUnreferencedAssetEntries(assetDirectory, referencedNames) {

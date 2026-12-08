@@ -36,7 +36,9 @@ import {
 import {
     createIsolatedNpmConfigFiles as createManagerConfigFiles,
     executePackageManager as executeManager,
+    execute,
     npmPackEnvironment,
+    parseGitPorcelainStatus,
     pnpmInstallEnvironment,
     resolvePackageManagerInvocation as resolveManagerInvocation,
     resolveWindowsPackageManager,
@@ -44,7 +46,8 @@ import {
     validateFullCommitSha as validateSourceSha,
     parseExactVersion as parseVersion,
     parseArgs as parseStageArgs,
-    assertKnownStageArguments as assertKnownArgs
+    assertKnownStageArguments as assertKnownArgs,
+    validateEquicordWorkspaceStatus
 } from "../../scripts/release/stageEquicord.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -483,6 +486,22 @@ test("rejects unsupported Node engine ranges and invalid runtime versions", () =
     for (const version of ["26.14", "v26.14.0", "26.x.0", ""]) {
         assert.throws(() => satisfiesSimpleNodeEngine(">=22", version), /exact x\.y\.z version/);
     }
+});
+
+test("preserves and validates Git porcelain status characters and paths", () => {
+    const output = " M package.json\r\n M pnpm-lock.yaml\r\n?? src/userplugins/badgeStyler/index.ts\r\n";
+    const mockedSpawn = () => ({ status: 0, stdout: output, stderr: "" });
+
+    assert.equal(execute("git", ["status"], { preserveOutput: true }, mockedSpawn), output);
+    assert.equal(execute("git", ["status"], {}, mockedSpawn), output.trim());
+    assert.deepEqual(parseGitPorcelainStatus(output), [
+        " M package.json",
+        " M pnpm-lock.yaml",
+        "?? src/userplugins/badgeStyler/index.ts"
+    ]);
+    assert.doesNotThrow(() => validateEquicordWorkspaceStatus(output));
+    assert.throws(() => validateEquicordWorkspaceStatus(" M README.md\n"), /Unexpected Equicord workspace change/);
+    assert.throws(() => validateEquicordWorkspaceStatus("?? unexpected.txt\n"), /Unexpected Equicord workspace change/);
 });
 
 test("derives the current canonical 80 filenames and confirms adapter import equality", async () => {
