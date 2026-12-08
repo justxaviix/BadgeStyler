@@ -11,6 +11,7 @@ import {
     assertBuildSucceeded,
     buildInstrumentationEdits,
     buildEnvironment,
+    PINNED_BADGESTYLER_SHA,
     parseTaggedBuildOutput,
     prepareInstrumentation,
     replaceExactAnchors,
@@ -25,6 +26,10 @@ import {
 function sha256(bytes) {
     return createHash("sha256").update(bytes).digest("hex");
 }
+
+test("E3.7 validator is pinned to the approved M2.1 BadgeStyler revision", () => {
+    assert.equal(PINNED_BADGESTYLER_SHA, "b1348b246da1a33c16d2aea3aec437cb4f3628b6");
+});
 
 test("build environment preserves inherited values and adds isolated E3.7 settings", () => {
     const configs = {

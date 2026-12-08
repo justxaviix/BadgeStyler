@@ -30,7 +30,7 @@ import {
     validateEquicordWorkspaceStatus
 } from "./stageEquicord.mjs";
 
-export const PINNED_BADGESTYLER_SHA = "bc58abb41a68b261b1f9f24c7b399fa18661e021";
+export const PINNED_BADGESTYLER_SHA = "b1348b246da1a33c16d2aea3aec437cb4f3628b6";
 export const PINNED_EQUICORD_SHA = "d4e64e006cc0c6172ff1069b598ddb76d9a94441";
 export const EXPECTED_SOURCE_HASHES = Object.freeze({
     "scripts/build/common.mjs": "8e8ef51743b0342df2ab2c26321fc094468fcfd3196a763e6c7b70637da4762d",
