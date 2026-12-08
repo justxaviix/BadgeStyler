@@ -39,6 +39,7 @@ import {
     pnpmInstallEnvironment,
     resolvePackageManagerInvocation as resolveManagerInvocation,
     resolveWindowsPackageManager,
+    satisfiesSimpleNodeEngine,
     validateFullCommitSha as validateSourceSha,
     parseExactVersion as parseVersion,
     parseArgs as parseStageArgs,
@@ -461,6 +462,26 @@ test("retains staging argument, source SHA, and exact version validation", () =>
     assert.throws(() => parseStageArgs(["--badge-sha", "one", "--badge-sha", "two"]), /Duplicate argument/);
     assert.throws(() => assertKnownArgs(new Map([["--unknown", "value"]])), /Unknown option/);
     assert.doesNotThrow(() => assertKnownArgs(new Map([["--badge-sha", "a".repeat(40)]])));
+});
+
+test("accepts major-only Node engine minima and compares normalized versions", () => {
+    assert.equal(satisfiesSimpleNodeEngine(">=22", "26.14.0"), true);
+    assert.equal(satisfiesSimpleNodeEngine(">=22", "22.0.0"), true);
+    assert.equal(satisfiesSimpleNodeEngine(">=22", "21.99.99"), false);
+    assert.equal(satisfiesSimpleNodeEngine(">=0", "0.0.0"), true);
+    assert.equal(satisfiesSimpleNodeEngine(">=22.0", "22.0.0"), true);
+    assert.equal(satisfiesSimpleNodeEngine(">=22.0.0", "22.0.0"), true);
+    assert.equal(satisfiesSimpleNodeEngine(">=22.0.1", "22.0.1"), true);
+    assert.equal(satisfiesSimpleNodeEngine(">= 22.1", "22.1.0"), true);
+});
+
+test("rejects unsupported Node engine ranges and invalid runtime versions", () => {
+    for (const expression of ["^22", ">=22 <24", "22", ">=22.0.0.1", "~22.0", ">=022", ">=22.01", ">=22.0.01"]) {
+        assert.equal(satisfiesSimpleNodeEngine(expression, "26.14.0"), false, expression);
+    }
+    for (const version of ["26.14", "v26.14.0", "26.x.0", ""]) {
+        assert.throws(() => satisfiesSimpleNodeEngine(">=22", version), /exact x\.y\.z version/);
+    }
 });
 
 test("derives the current canonical 80 filenames and confirms adapter import equality", async () => {

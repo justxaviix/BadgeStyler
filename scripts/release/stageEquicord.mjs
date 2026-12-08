@@ -96,11 +96,10 @@ function atLeastVersion(actual, minimum) {
     return true;
 }
 
-function satisfiesSimpleNodeEngine(engine, actual) {
-    const match = /^>=\s*(\d+\.\d+(?:\.\d+)?)$/.exec(engine ?? "");
+export function satisfiesSimpleNodeEngine(engine, actual) {
+    const match = /^>=\s*(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?$/.exec(engine ?? "");
     if (!match) return false;
-    const minimum = match[1].split(".").map(Number);
-    if (minimum.length === 2) minimum.push(0);
+    const minimum = [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)];
     return atLeastVersion(actual, minimum.join("."));
 }
 
