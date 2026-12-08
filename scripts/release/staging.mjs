@@ -270,9 +270,35 @@ export async function assertEmptyDirectory(directory, label = directory) {
     if (entries.length) fail(`${label} must be empty; found: ${entries.map(entry => entry.name).sort().join(", ")}`);
 }
 
-export async function assertEmptyUserpluginsDirectory(directory) {
-    const stats = await lstat(directory);
+export async function assertEmptyUserpluginsDirectory(directory, equicordDirectory) {
+    const equicordRoot = path.resolve(equicordDirectory);
+    const expectedDirectory = path.join(equicordRoot, "src", "userplugins");
+    if (path.resolve(directory) !== expectedDirectory) fail("Equicord src/userplugins path must be inside the isolated Equicord workspace");
+
+    const rootStats = await lstat(equicordRoot);
+    if (!rootStats.isDirectory() || isReparsePoint(rootStats)) fail("Isolated Equicord workspace must be a real directory");
+    const canonicalRoot = await realpath(equicordRoot);
+    const sourceDirectory = path.join(equicordRoot, "src");
+    const sourceStats = await lstat(sourceDirectory);
+    if (!sourceStats.isDirectory() || isReparsePoint(sourceStats)) fail("Equicord src must be a real directory");
+    const canonicalSource = await realpath(sourceDirectory);
+    if (!isPathWithin(canonicalRoot, canonicalSource) || canonicalSource !== path.join(canonicalRoot, "src")) {
+        fail("Equicord src resolves outside the isolated Equicord workspace");
+    }
+
+    let stats;
+    try {
+        stats = await lstat(directory);
+    } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        await mkdir(directory, { recursive: false });
+        stats = await lstat(directory);
+    }
     if (!stats.isDirectory() || isReparsePoint(stats)) fail("Fresh Equicord src/userplugins must be a real directory");
+    const canonicalDirectory = await realpath(directory);
+    if (!isPathWithin(canonicalRoot, canonicalDirectory) || canonicalDirectory !== path.join(canonicalSource, "userplugins")) {
+        fail("Equicord src/userplugins resolves outside the isolated Equicord workspace");
+    }
     const entries = await readdir(directory, { withFileTypes: true });
     if (entries.some(entry => entry.name === "badgeStylerRB")) fail("badgeStylerRB is explicitly forbidden in the release workspace");
     if (entries.length) fail(`Fresh Equicord src/userplugins must be empty; found: ${entries.map(entry => entry.name).sort().join(", ")}`);

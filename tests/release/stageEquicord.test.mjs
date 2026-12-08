@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { link, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +11,7 @@ import {
     PACKAGE_NAME,
     PACKAGE_SOURCE_FILES,
     PACKAGE_VERSION,
+    assertEmptyUserpluginsDirectory,
     assertExactEntries,
     assertSha256,
     cleanupOwnedWorkspace,
@@ -581,6 +582,162 @@ test("refuses a pre-existing plugin staging destination", async () => {
         assert.deepEqual(await readdir(userplugins), ["badgeStyler"]);
     } finally {
         await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("creates an absent userplugins directory inside Equicord and preserves the BadgeStyler allow-list", async () => {
+    const temp = await temporaryDirectory("BadgeStyler absent userplugins ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        await mkdir(path.join(equicordRoot, "src"), { recursive: true });
+        const userplugins = path.join(equicordRoot, "src", "userplugins");
+        await assertEmptyUserpluginsDirectory(userplugins, equicordRoot);
+        assert.deepEqual(await readdir(userplugins), []);
+
+        const { pluginDirectory } = await createPluginDestination(userplugins);
+        await assertUserpluginAllowList(userplugins);
+        await assertExactEntries(pluginDirectory, { assets: "directory" });
+        assert.equal(await realpath(userplugins), userplugins);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("accepts an existing empty userplugins directory", async () => {
+    const temp = await temporaryDirectory("BadgeStyler empty userplugins ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        const userplugins = path.join(equicordRoot, "src", "userplugins");
+        await mkdir(userplugins, { recursive: true });
+        await assertEmptyUserpluginsDirectory(userplugins, equicordRoot);
+        assert.deepEqual(await readdir(userplugins), []);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects non-empty userplugins and preserves unexpected content", async () => {
+    const temp = await temporaryDirectory("BadgeStyler non-empty userplugins ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        const userplugins = path.join(equicordRoot, "src", "userplugins");
+        await mkdir(userplugins, { recursive: true });
+        const sentinel = path.join(userplugins, "unexpected.txt");
+        await writeFile(sentinel, "preserve this file");
+        await assert.rejects(assertEmptyUserpluginsDirectory(userplugins, equicordRoot), /must be empty/);
+        assert.equal(await readFile(sentinel, "utf8"), "preserve this file");
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects unexpected nested userplugin content without modifying it", async () => {
+    const temp = await temporaryDirectory("BadgeStyler nested userplugins ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        const userplugins = path.join(equicordRoot, "src", "userplugins");
+        const nested = path.join(userplugins, "unexpected", "keep.txt");
+        await mkdir(path.dirname(nested), { recursive: true });
+        await writeFile(nested, "nested content");
+        await assert.rejects(assertEmptyUserpluginsDirectory(userplugins, equicordRoot), /must be empty/);
+        assert.equal(await readFile(nested, "utf8"), "nested content");
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects userplugins symlinks and preserves their external target", async t => {
+    const temp = await temporaryDirectory("BadgeStyler unsafe userplugins ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        const userplugins = path.join(equicordRoot, "src", "userplugins");
+        const outside = path.join(temp, "outside");
+        await mkdir(path.join(equicordRoot, "src"), { recursive: true });
+        await mkdir(outside);
+        const sentinel = path.join(outside, "keep.txt");
+        await writeFile(sentinel, "outside content");
+        try {
+            await symlink(outside, userplugins, process.platform === "win32" ? "junction" : "dir");
+        } catch (error) {
+            if (["EPERM", "EACCES", "ENOTSUP", "EINVAL"].includes(error.code)) {
+                t.skip(`directory symlinks are unavailable: ${error.code}`);
+                return;
+            }
+            throw error;
+        }
+        await assert.rejects(assertEmptyUserpluginsDirectory(userplugins, equicordRoot), /real directory/);
+        assert.equal(await readFile(sentinel, "utf8"), "outside content");
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects a symlinked src directory and leaves its external target unchanged", async t => {
+    const temp = await temporaryDirectory("BadgeStyler unsafe src ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        const externalSource = path.join(temp, "external-src");
+        await mkdir(equicordRoot);
+        await mkdir(externalSource);
+        const sentinel = path.join(externalSource, "keep.txt");
+        await writeFile(sentinel, "external source content");
+        const entriesBefore = await readdir(externalSource);
+        try {
+            await symlink(externalSource, path.join(equicordRoot, "src"), process.platform === "win32" ? "junction" : "dir");
+        } catch (error) {
+            if (["EPERM", "EACCES", "ENOTSUP", "EINVAL"].includes(error.code)) {
+                t.skip(`directory symlinks are unavailable: ${error.code}`);
+                return;
+            }
+            throw error;
+        }
+
+        await assert.rejects(assertEmptyUserpluginsDirectory(path.join(equicordRoot, "src", "userplugins"), equicordRoot), /src must be a real directory/);
+        assert.deepEqual(await readdir(externalSource), entriesBefore);
+        assert.equal(await readFile(sentinel, "utf8"), "external source content");
+        await assert.rejects(readdir(path.join(externalSource, "userplugins")), { code: "ENOENT" });
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects userplugins paths outside the isolated Equicord workspace without touching them", async () => {
+    const temp = await temporaryDirectory("BadgeStyler escaped userplugins ");
+    try {
+        const equicordRoot = path.join(temp, "equicord");
+        const escaped = path.join(temp, "outside-userplugins");
+        await mkdir(path.join(equicordRoot, "src"), { recursive: true });
+        await mkdir(escaped);
+        const sentinel = path.join(escaped, "keep.txt");
+        await writeFile(sentinel, "outside content");
+        const entriesBefore = await readdir(escaped);
+        await assert.rejects(assertEmptyUserpluginsDirectory(escaped, equicordRoot), /inside the isolated Equicord workspace/);
+        assert.equal(await readFile(sentinel, "utf8"), "outside content");
+        assert.deepEqual(await readdir(escaped), entriesBefore);
+        await assert.rejects(readdir(path.join(equicordRoot, "src", "userplugins")), { code: "ENOENT" });
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects userplugins paired with a different Equicord root without modifying either workspace", async () => {
+    const firstWorkspace = await temporaryDirectory("BadgeStyler workspace one ");
+    const secondWorkspace = await temporaryDirectory("BadgeStyler workspace two ");
+    try {
+        const firstEquicordRoot = path.join(firstWorkspace, "equicord");
+        const secondEquicordRoot = path.join(secondWorkspace, "equicord");
+        const firstUserplugins = path.join(firstEquicordRoot, "src", "userplugins");
+        await mkdir(path.dirname(firstUserplugins), { recursive: true });
+        await mkdir(path.join(secondEquicordRoot, "src"), { recursive: true });
+
+        await assert.rejects(assertEmptyUserpluginsDirectory(firstUserplugins, secondEquicordRoot), /inside the isolated Equicord workspace/);
+        assert.deepEqual(await readdir(path.join(firstEquicordRoot, "src")), []);
+        assert.deepEqual(await readdir(path.join(secondEquicordRoot, "src")), []);
+        await assert.rejects(readdir(firstUserplugins), { code: "ENOENT" });
+        await assert.rejects(readdir(path.join(secondEquicordRoot, "src", "userplugins")), { code: "ENOENT" });
+    } finally {
+        await rm(firstWorkspace, { recursive: true, force: true });
+        await rm(secondWorkspace, { recursive: true, force: true });
     }
 });
 

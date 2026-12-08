@@ -603,7 +603,7 @@ async function stageRelease(args) {
         await validateBadgeStylerSource(badgeSourceDirectory, badgeSha);
         const equicordDirectory = await clonePinnedRepository(EQUICORD_REPOSITORY, equicordSha, path.join(owner.workspacePath, "equicord"), "Equicord");
         const userpluginsDirectory = path.join(equicordDirectory, "src/userplugins");
-        await assertEmptyUserpluginsDirectory(userpluginsDirectory);
+        await assertEmptyUserpluginsDirectory(userpluginsDirectory, equicordDirectory);
         const { pluginDirectory, assetDirectory: stagedAssetDirectory } = await createPluginDestination(userpluginsDirectory);
 
         const stagedAdapter = await stageVerifiedFiles(path.join(badgeSourceDirectory, "src/adapters/equicord"), pluginDirectory,
