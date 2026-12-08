@@ -8,7 +8,7 @@
 
 import definePlugin from "@utils/types";
 import { UserStore } from "@webpack/common";
-import { resolveBadgeArtwork } from "../../core/badgeRegistry.js";
+import { resolveBadgeArtwork } from "badge-styler/core";
 import { BADGE_ARTWORK_REFERENCES } from "./assets.js";
 import { migrateForCurrentUser, PROFILE_MAP_KEYS, settings, toCorePreferences, type BadgeProfilePreferences } from "./settings.js";
 

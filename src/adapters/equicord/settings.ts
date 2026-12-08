@@ -8,7 +8,7 @@
 
 import { definePluginSettings } from "@api/Settings";
 import { React, Select, UserStore, useEffect, useStateFromStores } from "@webpack/common";
-import { BADGE_REGISTRY, type BadgeCategory, type BadgePreferences } from "../../core/badgeRegistry.js";
+import { BADGE_REGISTRY, type BadgeCategory, type BadgePreferences } from "badge-styler/core";
 import definePlugin, { OptionType, type PluginSettingComponentProps } from "@utils/types";
 
 type ProfileTierMap = Record<string, string>;
