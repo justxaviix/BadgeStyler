@@ -15,6 +15,7 @@ import {
     PNPM_VERSION,
     assertEmptyUserpluginsDirectory,
     assertExactEntries,
+    assertNoPackageDependency,
     assertPathsDisjoint,
     assertRegularFile,
     assertUserpluginAllowList,

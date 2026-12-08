@@ -13,6 +13,7 @@ import {
     PACKAGE_VERSION,
     assertEmptyUserpluginsDirectory,
     assertExactEntries,
+    assertNoPackageDependency,
     assertSha256,
     cleanupOwnedWorkspace,
     createAssetEvidence,
@@ -767,6 +768,15 @@ test("validates package version and package name", () => {
     assert.equal(validatePackageManifest(manifest), manifest);
     assert.throws(() => validatePackageManifest({ ...manifest, version: "0.1.0" }), /Expected package version 1.0.0/);
     assert.throws(() => validatePackageManifest({ ...manifest, name: "other" }), /Expected package name badge-styler/);
+});
+
+test("staging dependency preparation imports and uses the existing package guard", async () => {
+    const stagingEntry = await readFile(path.join(projectRoot, "scripts/release/stageEquicord.mjs"), "utf8");
+    const stagingImport = /import\s*\{([\s\S]*?)\}\s*from\s*"\.\/staging\.mjs";/.exec(stagingEntry);
+    assert.ok(stagingImport, "stageEquicord must import from staging.mjs");
+    assert.match(stagingImport[1], /(?:^|\n)\s*assertNoPackageDependency\s*,?/);
+    assert.match(stagingEntry, /await assertNoPackageDependency\(equicordManifest, originalLock\);/);
+    await assert.rejects(assertNoPackageDependency({ dependencies: { [PACKAGE_NAME]: "*" } }, ""), /refusing to overwrite its dependency/);
 });
 
 test("derives the exact package allow-list from exports and package files", async () => {
