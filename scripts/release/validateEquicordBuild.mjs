@@ -30,7 +30,6 @@ import {
     validateEquicordWorkspaceStatus
 } from "./stageEquicord.mjs";
 
-export const PINNED_BADGESTYLER_SHA = "b1348b246da1a33c16d2aea3aec437cb4f3628b6";
 export const PINNED_EQUICORD_SHA = "d4e64e006cc0c6172ff1069b598ddb76d9a94441";
 export const EXPECTED_SOURCE_HASHES = Object.freeze({
     "scripts/build/common.mjs": "8e8ef51743b0342df2ab2c26321fc094468fcfd3196a763e6c7b70637da4762d",
@@ -544,8 +543,9 @@ async function verifyWorkspaceIdentity(workspaceInput, protectedCheckoutInput) {
         preliminaryMarker.owner !== WORKSPACE_OWNER || preliminaryMarker.schemaVersion !== 2 || preliminaryMarker.workspacePath !== workspacePath) {
         fail("Staging manifest and workspace owner marker do not identify the same E3.3 workspace");
     }
-    if (manifest.sourceRevisions?.badgeStyler !== PINNED_BADGESTYLER_SHA || manifest.sourceRevisions?.equicord !== PINNED_EQUICORD_SHA) {
-        fail("Staging manifest source revisions do not match the E3.7 pinned revisions");
+    normalizeFullRevision(manifest.sourceRevisions?.badgeStyler, "Staging manifest BadgeStyler source revision");
+    if (manifest.sourceRevisions?.equicord !== PINNED_EQUICORD_SHA) {
+        fail("Staging manifest Equicord source revision does not match the E3.7 pinned revision");
     }
     return {
         workspacePath,
@@ -564,6 +564,13 @@ async function gitOutput(args, cwd) {
     return execute("git", args, { cwd });
 }
 
+function normalizeFullRevision(revision, label) {
+    if (typeof revision !== "string" || !/^[0-9a-f]{40}$/i.test(revision)) {
+        fail(`${label} must be a full 40-character Git commit SHA`);
+    }
+    return revision.toLowerCase();
+}
+
 async function verifyGitCheckout(checkoutPath, expectedRevision, label, { clean }) {
     const head = (await gitOutput(["rev-parse", "--verify", "HEAD"], checkoutPath)).toLowerCase();
     if (head !== expectedRevision) fail(`${label} HEAD mismatch: expected ${expectedRevision}, received ${head}`);
@@ -572,6 +579,11 @@ async function verifyGitCheckout(checkoutPath, expectedRevision, label, { clean 
         if (status.length) fail(`${label} source checkout is not clean:\n${status}`);
     }
     return head;
+}
+
+export async function verifyBadgeStylerCheckout(checkoutPath, stagingRevision) {
+    const expectedRevision = normalizeFullRevision(stagingRevision, "Staging manifest BadgeStyler source revision");
+    return verifyGitCheckout(checkoutPath, expectedRevision, "BadgeStyler", { clean: true });
 }
 
 async function verifyConfigFiles(workspacePath) {
@@ -594,7 +606,7 @@ async function verifyStagedInputs(context) {
         await assertNoReparsePath(workspacePath, directory);
     }
     const equicordStats = await lstat(equicordDirectory);
-    const actualBadgeSha = await verifyGitCheckout(badgeSourceDirectory, PINNED_BADGESTYLER_SHA, "BadgeStyler", { clean: true });
+    const actualBadgeSha = await verifyBadgeStylerCheckout(badgeSourceDirectory, manifest.sourceRevisions.badgeStyler);
     const actualEquicordSha = await verifyGitCheckout(equicordDirectory, PINNED_EQUICORD_SHA, "Equicord", { clean: false });
     const status = execute("git", ["status", "--porcelain=v1", "--untracked-files=all"], { cwd: equicordDirectory, preserveOutput: true });
     validateEquicordWorkspaceStatus(status);

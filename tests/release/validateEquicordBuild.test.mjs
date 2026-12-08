@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -11,7 +12,7 @@ import {
     assertBuildSucceeded,
     buildInstrumentationEdits,
     buildEnvironment,
-    PINNED_BADGESTYLER_SHA,
+    PINNED_EQUICORD_SHA,
     parseTaggedBuildOutput,
     prepareInstrumentation,
     replaceExactAnchors,
@@ -20,15 +21,63 @@ import {
     safeWriteSameFile,
     validateAssetManifestRecords,
     validateRendererEvidence,
-    validateScannerEvidence
+    validateScannerEvidence,
+    verifyBadgeStylerCheckout
 } from "../../scripts/release/validateEquicordBuild.mjs";
 
 function sha256(bytes) {
     return createHash("sha256").update(bytes).digest("hex");
 }
 
-test("E3.7 validator is pinned to the approved M2.1 BadgeStyler revision", () => {
-    assert.equal(PINNED_BADGESTYLER_SHA, "b1348b246da1a33c16d2aea3aec437cb4f3628b6");
+test("E3.7 keeps the independently selected Equicord source revision pinned", () => {
+    assert.equal(PINNED_EQUICORD_SHA, "d4e64e006cc0c6172ff1069b598ddb76d9a94441");
+});
+
+async function createBadgeSourceCheckout(t) {
+    const checkoutPath = await mkdtemp(path.join(os.tmpdir(), "badgestyler-source-revision-"));
+    t.after(() => rm(checkoutPath, { recursive: true, force: true }));
+    const git = args => execFileSync("git", args, { cwd: checkoutPath, stdio: "ignore" });
+    git(["init", "--quiet"]);
+    git(["config", "user.name", "BadgeStyler test fixture"]);
+    git(["config", "user.email", "badge-styler-test@example.invalid"]);
+    await writeFile(path.join(checkoutPath, "fixture.txt"), "isolated revision fixture\n");
+    git(["add", "fixture.txt"]);
+    git(["commit", "--quiet", "-m", "test fixture"]);
+    const revision = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: checkoutPath, encoding: "utf8" }).trim();
+    return { checkoutPath, revision };
+}
+
+test("E3.7 accepts any full BadgeStyler SHA when the staged checkout HEAD agrees", async t => {
+    const fixture = await createBadgeSourceCheckout(t);
+    assert.match(fixture.revision, /^[0-9a-f]{40}$/);
+    assert.equal(await verifyBadgeStylerCheckout(fixture.checkoutPath, fixture.revision), fixture.revision);
+});
+
+test("E3.7 rejects untracked files in a BadgeStyler checkout even when HEAD matches the staged SHA", async t => {
+    const fixture = await createBadgeSourceCheckout(t);
+    const head = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+        cwd: fixture.checkoutPath,
+        encoding: "utf8"
+    }).trim();
+    assert.equal(head, fixture.revision);
+    await writeFile(path.join(fixture.checkoutPath, "untracked.txt"), "untracked source change\n");
+
+    await assert.rejects(
+        verifyBadgeStylerCheckout(fixture.checkoutPath, fixture.revision),
+        /BadgeStyler source checkout is not clean/
+    );
+});
+
+test("E3.7 rejects a BadgeStyler manifest SHA that differs from checkout HEAD", async t => {
+    const fixture = await createBadgeSourceCheckout(t);
+    const differentRevision = fixture.revision[0] === "0" ? `1${fixture.revision.slice(1)}` : `0${fixture.revision.slice(1)}`;
+    await assert.rejects(verifyBadgeStylerCheckout(fixture.checkoutPath, differentRevision), /BadgeStyler HEAD mismatch/);
+});
+
+test("E3.7 rejects missing or malformed BadgeStyler manifest SHAs", async t => {
+    const fixture = await createBadgeSourceCheckout(t);
+    await assert.rejects(verifyBadgeStylerCheckout(fixture.checkoutPath, undefined), /full 40-character Git commit SHA/);
+    await assert.rejects(verifyBadgeStylerCheckout(fixture.checkoutPath, "316ff0b"), /full 40-character Git commit SHA/);
 });
 
 test("build environment preserves inherited values and adds isolated E3.7 settings", () => {
