@@ -854,8 +854,9 @@ export async function runWithInstrumentation(state, operation) {
     return { result, error, restoration };
 }
 
-function buildEnvironment(toolchain, assetRoot, assetNames, metafilePath) {
+export function buildEnvironment(toolchain, assetRoot, assetNames, metafilePath, inheritedEnvironment = process.env) {
     return pnpmInstallEnvironment(toolchain.configs, {
+        ...inheritedEnvironment,
         BADGESTYLER_E37_SCAN_MARKER: SCAN_MARKER,
         BADGESTYLER_E37_ASSET_MARKER: ASSET_MARKER,
         BADGESTYLER_E37_ASSET_ROOT: path.join(assetRoot),

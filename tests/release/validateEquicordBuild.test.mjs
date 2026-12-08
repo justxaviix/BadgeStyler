@@ -9,6 +9,7 @@ import {
     applySourceEdits,
     assertBuildSucceeded,
     buildInstrumentationEdits,
+    buildEnvironment,
     parseTaggedBuildOutput,
     prepareInstrumentation,
     replaceExactAnchors,
@@ -22,6 +23,94 @@ import {
 function sha256(bytes) {
     return createHash("sha256").update(bytes).digest("hex");
 }
+
+test("build environment preserves inherited values and adds isolated E3.7 settings", () => {
+    const configs = {
+        userConfig: "C:\\staging workspace\\release.user.npmrc",
+        globalConfig: "C:\\staging workspace\\release.global.npmrc"
+    };
+    const inherited = {
+        PATH: "C:\\toolchain path;C:\\Windows\\System32",
+        SystemRoot: "C:\\Windows",
+        TEMP: "C:\\temp path",
+        npm_config_registry: "https://host.invalid/",
+        NPM_CONFIG_USERCONFIG: "host-user.npmrc",
+        npm_config_globalconfig: "host-global.npmrc",
+        COREPACK_ENABLE_NETWORK: "1",
+        NODE_ENV: "production"
+    };
+    const environment = buildEnvironment(
+        { configs },
+        "C:\\staging workspace\\equicord\\src\\userplugins\\badgeStyler\\assets",
+        ["tier-mini.png", "tier-tooltip.svg"],
+        "C:\\staging workspace\\metafile.json",
+        inherited
+    );
+
+    assert.equal(environment.PATH, inherited.PATH);
+    assert.equal(environment.SystemRoot, inherited.SystemRoot);
+    assert.equal(environment.TEMP, inherited.TEMP);
+    assert.equal(environment.BADGESTYLER_E37_SCAN_MARKER, "__BADGESTYLER_E37_PLUGIN_SCAN__");
+    assert.equal(environment.BADGESTYLER_E37_ASSET_MARKER, "__BADGESTYLER_E37_ASSET__");
+    assert.equal(environment.BADGESTYLER_E37_ASSET_ROOT, "C:\\staging workspace\\equicord\\src\\userplugins\\badgeStyler\\assets");
+    assert.equal(environment.BADGESTYLER_E37_ASSET_NAMES, JSON.stringify(["tier-mini.png", "tier-tooltip.svg"]));
+    assert.equal(environment.BADGESTYLER_E37_METAFILE_OUTFILE, "dist/desktop/renderer.js");
+    assert.equal(environment.BADGESTYLER_E37_METAFILE_PATH, "C:\\staging workspace\\metafile.json");
+    assert.equal(environment.npm_config_userconfig, configs.userConfig);
+    assert.equal(environment.npm_config_globalconfig, configs.globalConfig);
+    assert.equal(environment.COREPACK_ENABLE_NETWORK, "0");
+    assert.equal(environment.NODE_ENV, "development");
+    assert.equal(Object.keys(environment).some(key => /^npm_config_(registry|userconfig|globalconfig)$/i.test(key) &&
+        !["npm_config_userconfig", "npm_config_globalconfig"].includes(key)), false);
+});
+
+test("runDesktopBuild resolves pnpm from its preserved PATH without launching a real build", async t => {
+    if (process.platform !== "win32") {
+        t.skip("Windows shim resolution is only exercised on Windows");
+        return;
+    }
+    const temp = await mkdtemp(path.join(os.tmpdir(), "BadgeStyler pnpm resolver "));
+    t.after(() => rm(temp, { recursive: true, force: true }));
+    const shimDirectory = path.join(temp, "pnpm toolchain with spaces");
+    const packageRoot = path.join(shimDirectory, "node_modules", "pnpm");
+    await mkdir(packageRoot, { recursive: true });
+    const shimPath = path.join(shimDirectory, "pnpm.cmd");
+    const executablePath = path.join(packageRoot, "pnpm.exe");
+    await writeFile(shimPath, [
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        "CALL :find_dp0",
+        String.raw`"%dp0%\node_modules\pnpm\pnpm.exe"   %*`,
+        ""
+    ].join("\r\n"));
+    await writeFile(path.join(packageRoot, "package.json"), JSON.stringify({ name: "pnpm", version: "12.18.0" }));
+    await writeFile(executablePath, "mock executable placeholder");
+
+    const configs = {
+        userConfig: path.join(temp, "release.user.npmrc"),
+        globalConfig: path.join(temp, "release.global.npmrc")
+    };
+    const environment = buildEnvironment({ configs }, temp, [], path.join(temp, "metafile.json"), {
+        PATH: shimDirectory,
+        SystemRoot: process.env.SystemRoot ?? "C:\\Windows"
+    });
+    let captured;
+    const result = runDesktopBuild(temp, environment, (command, args, options) => {
+        captured = { command, args, options };
+        return { status: 0, stdout: "mocked", stderr: "" };
+    });
+
+    assert.equal(captured.command, executablePath);
+    assert.deepEqual(captured.args, ["build", "--standalone"]);
+    assert.equal(captured.options.env.PATH, shimDirectory);
+    assert.equal(captured.options.shell, false);
+    assert.equal(result.exitStatus, 0);
+});
 
 test("instrumentation edits require every source anchor exactly once", () => {
     const edits = buildInstrumentationEdits();
