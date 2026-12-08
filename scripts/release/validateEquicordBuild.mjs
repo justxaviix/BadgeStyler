@@ -220,7 +220,7 @@ function instrumentationEdits() {
                 label: "asset loader evidence",
                 anchor: "            return {\n                contents: `export default ${JSON.stringify(content)}`\n            };\n",
                 replacement: [
-                    "            if (base64 && process.env.BADGESTYLER_E37_ASSET_ROOT && process.env.BADGESTYLER_E37_ASSET_NAMES) {",
+                    "            if (base64 && process.env.BADGESTYLER_E37_CAPTURE_ASSETS === \"1\" && process.env.BADGESTYLER_E37_ASSET_ROOT && process.env.BADGESTYLER_E37_ASSET_NAMES) {",
                     "                const assetRoot = resolve(process.env.BADGESTYLER_E37_ASSET_ROOT);",
                     "                const resolvedAssetPath = resolve(path);",
                     "                const relativeAssetPath = relative(assetRoot, resolvedAssetPath);",
@@ -249,13 +249,27 @@ function instrumentationEdits() {
 
 function commonBuildLoopEdit() {
     return {
-        label: "capture actual esbuild result",
+        label: "capture asset evidence and desktop esbuild result",
         anchor: "            await build(cfg).catch(error => {\n                console.error(error.message);\n                process.exit(1);\n            });\n",
         replacement: [
-            "            const result = await build(cfg).catch(error => {",
-            "                console.error(error.message);",
-            "                process.exit(1);",
-            "            });",
+            "            const e37CaptureVariable = \"BADGESTYLER_E37_CAPTURE_ASSETS\";",
+            "            const e37PreviousCapture = process.env[e37CaptureVariable];",
+            "            if (cfg.outfile === process.env.BADGESTYLER_E37_METAFILE_OUTFILE) process.env[e37CaptureVariable] = \"1\";",
+            "            else delete process.env[e37CaptureVariable];",
+            "            let result;",
+            "            let buildError;",
+            "            try {",
+            "                try {",
+            "                    result = await build(cfg);",
+            "                } catch (error) {",
+            "                    console.error(error.message);",
+            "                    buildError = error;",
+            "                }",
+            "            } finally {",
+            "                if (e37PreviousCapture === undefined) delete process.env[e37CaptureVariable];",
+            "                else process.env[e37CaptureVariable] = e37PreviousCapture;",
+            "            }",
+            "            if (buildError) process.exit(1);",
             "            if (process.env.BADGESTYLER_E37_METAFILE_OUTFILE === cfg.outfile) {",
             "                if (!result.metafile) throw new Error(\"Desktop renderer build did not produce an esbuild metafile\");",
             "                const metafilePath = process.env.BADGESTYLER_E37_METAFILE_PATH;",
@@ -372,6 +386,24 @@ export function validateRendererEvidence({ metafile, pluginFileInputs, assetReco
         outputInputs: { ...pluginContributions },
         assetRecords: records
     };
+}
+
+export function validateAssetManifestRecords(assetRecords, assetHashes, assetDirectory) {
+    const expectedAssets = new Map(assetHashes.map(asset => [asset.filename, asset.sha256]));
+    const seenAssetPaths = new Set();
+    const resolvedPaths = [];
+    for (const record of assetRecords) {
+        const expectedPath = path.resolve(assetDirectory, record.filename ?? "");
+        const resolvedPath = path.resolve(record.resolvedPath ?? "");
+        if (!expectedAssets.has(record.filename) || seenAssetPaths.has(record.filename) || resolvedPath !== expectedPath ||
+            record.sourceSha256 !== expectedAssets.get(record.filename) || record.decodedSha256 !== expectedAssets.get(record.filename)) {
+            fail(`Asset loader evidence does not match the staged asset manifest: ${record.filename ?? "<missing>"}`);
+        }
+        seenAssetPaths.add(record.filename);
+        resolvedPaths.push(resolvedPath);
+    }
+    if (seenAssetPaths.size !== ARTWORK_COUNT) fail(`Expected ${ARTWORK_COUNT} distinct staged asset loader paths, found ${seenAssetPaths.size}`);
+    return resolvedPaths;
 }
 
 async function assertNoReparsePath(rootDirectory, candidatePath) {
@@ -906,19 +938,8 @@ async function validateBuildOutputs(context, staged, build, metafilePath) {
         throw new Error(`Desktop renderer metafile is invalid JSON: ${error.message}`, { cause: error });
     }
     const { outputPath, output } = resolveRendererOutput(metafile);
-    const expectedAssets = new Map(staged.assetHashes.map(asset => [asset.filename, asset.sha256]));
-    const seenAssetPaths = new Set();
-    for (const record of markers.assets) {
-        const expectedPath = path.resolve(staged.assetDirectory, record.filename ?? "");
-        const resolvedPath = path.resolve(record.resolvedPath ?? "");
-        if (!expectedAssets.has(record.filename) || seenAssetPaths.has(record.filename) || resolvedPath !== expectedPath ||
-            record.sourceSha256 !== expectedAssets.get(record.filename) || record.decodedSha256 !== expectedAssets.get(record.filename)) {
-            fail(`Asset loader evidence does not match the staged asset manifest: ${record.filename ?? "<missing>"}`);
-        }
-        await assertNoReparsePath(context.workspacePath, resolvedPath);
-        seenAssetPaths.add(record.filename);
-    }
-    if (seenAssetPaths.size !== ARTWORK_COUNT) fail(`Expected ${ARTWORK_COUNT} distinct staged asset loader paths, found ${seenAssetPaths.size}`);
+    const resolvedAssetPaths = validateAssetManifestRecords(markers.assets, staged.assetHashes, staged.assetDirectory);
+    for (const resolvedPath of resolvedAssetPaths) await assertNoReparsePath(context.workspacePath, resolvedPath);
     const pluginInputPaths = ["src/userplugins/badgeStyler/index.ts", "src/userplugins/badgeStyler/settings.ts", "src/userplugins/badgeStyler/assets.ts"];
     const pluginFileInputs = pluginInputPaths.map(inputPath => ({ path: inputPath, bytesInOutput: output.inputs?.[inputPath]?.bytesInOutput ?? 0 }));
     const rendererPath = path.join(staged.equicordDirectory, outputPath);

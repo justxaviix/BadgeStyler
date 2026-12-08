@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFil
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 
 import {
     applySourceEdits,
@@ -16,6 +17,7 @@ import {
     runDesktopBuild,
     runWithInstrumentation,
     safeWriteSameFile,
+    validateAssetManifestRecords,
     validateRendererEvidence,
     validateScannerEvidence
 } from "../../scripts/release/validateEquicordBuild.mjs";
@@ -110,6 +112,86 @@ test("runDesktopBuild resolves pnpm from its preserved PATH without launching a 
     assert.equal(captured.options.env.PATH, shimDirectory);
     assert.equal(captured.options.shell, false);
     assert.equal(result.exitStatus, 0);
+});
+
+function executeGeneratedBuildLoop(loopEdit, configs, { environment, build, writeFile = async () => {}, exit = () => {} }) {
+    const source = `(async function runBuildConfigs(buildConfigs) {\n` +
+        `for (const cfg of buildConfigs) {\n${loopEdit.replacement}\n}\n` +
+        `})(buildConfigs)`;
+    return vm.runInNewContext(source, {
+        buildConfigs: configs,
+        build,
+        process: { env: environment, exit },
+        console: { error() {} },
+        writeFile
+    });
+}
+
+test("generated build loop captures desktop assets only and restores capture state after each configuration", async () => {
+    const commonEdits = buildInstrumentationEdits()["scripts/build/common.mjs"];
+    const captureEdit = commonEdits.find(edit => edit.label === "asset loader evidence");
+    const loopEdit = commonEdits.find(edit => edit.label === "capture asset evidence and desktop esbuild result");
+    assert.ok(loopEdit);
+    assert.match(captureEdit.replacement, /BADGESTYLER_E37_CAPTURE_ASSETS === "1"/);
+
+    const environment = {
+        BADGESTYLER_E37_CAPTURE_ASSETS: "preexisting-value",
+        BADGESTYLER_E37_METAFILE_OUTFILE: "dist/desktop/renderer.js",
+        BADGESTYLER_E37_METAFILE_PATH: "fixture-metafile.json"
+    };
+    const events = [];
+    const writes = [];
+    await executeGeneratedBuildLoop(loopEdit, [
+        { outfile: "dist/desktop/renderer.js" },
+        { outfile: "dist/equibop/renderer.js" }
+    ], {
+        environment,
+        build: async cfg => {
+            const captured = environment.BADGESTYLER_E37_CAPTURE_ASSETS === "1";
+            events.push({ outfile: cfg.outfile, captured });
+            if (captured) events.push({ type: "asset", outfile: cfg.outfile });
+            return { metafile: { output: cfg.outfile } };
+        },
+        writeFile: async (...args) => writes.push({ args, captureAfterBuild: environment.BADGESTYLER_E37_CAPTURE_ASSETS })
+    });
+
+    assert.deepEqual(events, [
+        { outfile: "dist/desktop/renderer.js", captured: true },
+        { type: "asset", outfile: "dist/desktop/renderer.js" },
+        { outfile: "dist/equibop/renderer.js", captured: false }
+    ]);
+    assert.equal(environment.BADGESTYLER_E37_CAPTURE_ASSETS, "preexisting-value");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].captureAfterBuild, "preexisting-value");
+});
+
+test("failed renderer build restores asset capture state before exiting", async () => {
+    const loopEdit = buildInstrumentationEdits()["scripts/build/common.mjs"].find(
+        edit => edit.label === "capture asset evidence and desktop esbuild result"
+    );
+    const environment = {
+        BADGESTYLER_E37_CAPTURE_ASSETS: "preexisting-value",
+        BADGESTYLER_E37_METAFILE_OUTFILE: "dist/desktop/renderer.js",
+        BADGESTYLER_E37_METAFILE_PATH: "fixture-metafile.json"
+    };
+    const events = [];
+    await assert.rejects(executeGeneratedBuildLoop(loopEdit, [
+        { outfile: "dist/desktop/renderer.js" },
+        { outfile: "dist/equibop/renderer.js" }
+    ], {
+        environment,
+        build: async cfg => {
+            events.push({ outfile: cfg.outfile, captured: environment.BADGESTYLER_E37_CAPTURE_ASSETS === "1" });
+            throw new Error("injected renderer failure");
+        },
+        exit: code => {
+            assert.equal(code, 1);
+            assert.equal(environment.BADGESTYLER_E37_CAPTURE_ASSETS, "preexisting-value");
+            throw new Error("mock process exit");
+        }
+    }), /mock process exit/);
+    assert.deepEqual(events, [{ outfile: "dist/desktop/renderer.js", captured: true }]);
+    assert.equal(environment.BADGESTYLER_E37_CAPTURE_ASSETS, "preexisting-value");
 });
 
 test("instrumentation edits require every source anchor exactly once", () => {
@@ -235,6 +317,37 @@ test("renderer evidence rejects duplicate asset mappings", () => {
     fixture.assetRecords[1].filename = fixture.assetRecords[0].filename;
     fixture.assetRecords[1].importUri = fixture.assetRecords[0].importUri;
     assert.throws(() => validateRendererEvidence(fixture), /duplicate BadgeStyler asset/);
+});
+
+test("renderer evidence rejects source and decoded asset hash mismatches", () => {
+    const fixture = rendererFixture();
+    fixture.assetRecords[0].decodedSha256 = "0".repeat(64);
+    assert.throws(() => validateRendererEvidence(fixture), /Decoded BadgeStyler asset bytes differ from source/);
+});
+
+test("staged asset manifest check rejects missing, duplicate, unexpected, and hash-mismatched records", () => {
+    const valid = rendererFixture();
+    const assetHashes = valid.assetRecords.map(record => ({ filename: record.filename, sha256: record.sourceSha256 }));
+    const assetDirectory = "C:\\fixture\\badgeStyler\\assets";
+    assert.equal(validateAssetManifestRecords(valid.assetRecords, assetHashes, assetDirectory).length, 80);
+
+    assert.throws(() => validateAssetManifestRecords(valid.assetRecords.slice(1), assetHashes, assetDirectory), /80 distinct/);
+
+    const duplicate = valid.assetRecords.map(record => ({ ...record }));
+    duplicate[1] = { ...duplicate[0] };
+    assert.throws(() => validateAssetManifestRecords(duplicate, assetHashes, assetDirectory), /does not match the staged asset manifest/);
+
+    const unexpected = valid.assetRecords.map(record => ({ ...record }));
+    unexpected[0].filename = "unexpected.png";
+    assert.throws(() => validateAssetManifestRecords(unexpected, assetHashes, assetDirectory), /does not match the staged asset manifest/);
+
+    const hashMismatch = valid.assetRecords.map(record => ({ ...record }));
+    hashMismatch[0].sourceSha256 = "f".repeat(64);
+    assert.throws(() => validateAssetManifestRecords(hashMismatch, assetHashes, assetDirectory), /does not match the staged asset manifest/);
+
+    const pathMismatch = valid.assetRecords.map(record => ({ ...record }));
+    pathMismatch[0].resolvedPath = path.join(path.dirname(assetDirectory), "outside", pathMismatch[0].filename);
+    assert.throws(() => validateAssetManifestRecords(pathMismatch, assetHashes, assetDirectory), /does not match the staged asset manifest/);
 });
 
 test("exact-anchor replacement rejects missing and duplicate source structures", () => {
