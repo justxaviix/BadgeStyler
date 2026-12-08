@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { link, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -31,6 +31,18 @@ import {
     validatePackageManifest,
     validateTarballSpecifier
 } from "../../scripts/release/staging.mjs";
+import {
+    createIsolatedNpmConfigFiles as createManagerConfigFiles,
+    executePackageManager as executeManager,
+    npmPackEnvironment,
+    pnpmInstallEnvironment,
+    resolvePackageManagerInvocation as resolveManagerInvocation,
+    resolveWindowsPackageManager,
+    validateFullCommitSha as validateSourceSha,
+    parseExactVersion as parseVersion,
+    parseArgs as parseStageArgs,
+    assertKnownStageArguments as assertKnownArgs
+} from "../../scripts/release/stageEquicord.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -143,6 +155,312 @@ function lockfile({ addBadgeStyler = false, unrelated = false } = {}) {
 async function temporaryDirectory(prefix = "badgestyler-e3.3-test-") {
     return mkdtemp(path.join(tmpdir(), prefix));
 }
+
+async function packageManagerFixture(root, command) {
+    const shimDirectory = path.join(root, `${command} tools with spaces`);
+    const packageRoot = path.join(shimDirectory, "node_modules", command);
+    await mkdir(path.join(packageRoot, "bin"), { recursive: true });
+    const shimPath = path.join(shimDirectory, `${command}.cmd`);
+    const target = command === "npm"
+        ? path.join(packageRoot, "bin", "npm-cli.js")
+        : path.join(packageRoot, "pnpm.exe");
+    const shimContents = command === "npm"
+        ? String.raw`:: Created by npm, please don't edit manually.
+@ECHO OFF
+
+SETLOCAL
+
+SET "NODE_EXE=%~dp0\node.exe"
+IF NOT EXIST "%NODE_EXE%" (
+  SET "NODE_EXE=node"
+)
+
+SET "NPM_PREFIX_JS=%~dp0\node_modules\npm\bin\npm-prefix.js"
+SET "NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"
+FOR /F "delims=" %%F IN ('CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"') DO (
+  SET "NPM_PREFIX_NPM_CLI_JS=%%F\node_modules\npm\bin\npm-cli.js"
+)
+IF EXIST "%NPM_PREFIX_NPM_CLI_JS%" (
+  SET "NPM_CLI_JS=%NPM_PREFIX_NPM_CLI_JS%"
+)
+
+"%NODE_EXE%" "%NPM_CLI_JS%" %*
+`
+        : String.raw`@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+"%dp0%\node_modules\pnpm\pnpm.exe"   %*
+`;
+    await writeFile(shimPath, shimContents.replace(/\n/g, "\r\n"));
+    await writeFile(path.join(packageRoot, "package.json"), JSON.stringify({ name: command, version: command === "pnpm" ? "12.18.0" : "11.21.3" }));
+    await writeFile(target, "fixture entry point");
+    const nodeExecutable = path.join(shimDirectory, "node.exe");
+    const prefixScript = path.join(packageRoot, "bin", "npm-prefix.js");
+    if (command === "npm") {
+        await writeFile(nodeExecutable, "fixture node executable");
+        await writeFile(prefixScript, "fixture prefix helper");
+    }
+    return { shimPath, target, nodeExecutable, prefixScript };
+}
+
+function mockedNpmPrefixSpawn(prefix) {
+    return (_command, args) => {
+        assert.equal(args.length, 1);
+        return { status: 0, stdout: `${prefix}\r\n`, stderr: "" };
+    };
+}
+
+test("creates distinct empty npm config files and isolates both package-manager environments", async () => {
+    const temp = await temporaryDirectory("BadgeStyler config space ");
+    try {
+        const owned = await createOwnedWorkspace(temp);
+        const configPaths = await createManagerConfigFiles(owned.workspacePath);
+        assert.notEqual(configPaths.userConfig, configPaths.globalConfig);
+        for (const configPath of Object.values(configPaths)) {
+            assert.equal(path.dirname(await realpath(configPath)), owned.workspacePath);
+            assert.equal(await readFile(configPath, "utf8"), "");
+        }
+
+        const inherited = {
+            PATH: process.env.PATH,
+            npm_config_registry: "https://host.invalid/",
+            NPM_CONFIG_USERCONFIG: "host-user-config",
+            npm_config_globalconfig: "host-global-config",
+            npm_config_proxy: "host-proxy"
+        };
+        const packDestination = path.join(owned.workspacePath, "package output with spaces");
+        const packEnvironment = npmPackEnvironment(packDestination, configPaths, inherited);
+        const pnpmEnvironment = pnpmInstallEnvironment(configPaths, inherited);
+        for (const environment of [packEnvironment, pnpmEnvironment]) {
+            assert.equal(environment.npm_config_userconfig, configPaths.userConfig);
+            assert.equal(environment.npm_config_globalconfig, configPaths.globalConfig);
+            assert.equal(Object.keys(environment).some(key => /^npm_config_(registry|proxy)$/i.test(key)), false);
+        }
+        assert.equal(packEnvironment.npm_config_pack_destination, packDestination);
+        assert.equal(pnpmEnvironment.NODE_ENV, "development");
+        for (const [manager, environment] of [["npm", packEnvironment], ["pnpm", pnpmEnvironment]]) {
+            let capturedEnvironment;
+            executeManager(manager, ["--version"], { env: environment }, { platform: "linux" }, (_command, _args, options) => {
+                capturedEnvironment = options.env;
+                return { status: 0, stdout: "ok", stderr: "" };
+            });
+            assert.equal(capturedEnvironment.npm_config_userconfig, configPaths.userConfig);
+            assert.equal(capturedEnvironment.npm_config_globalconfig, configPaths.globalConfig);
+            assert.equal(Object.keys(capturedEnvironment).some(key => /^npm_config_(registry|proxy)$/i.test(key)), false);
+        }
+        await cleanupOwnedWorkspace(temp, owned.runId);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("fails closed rather than overwriting an existing isolated npm config file", async () => {
+    const temp = await temporaryDirectory();
+    try {
+        const owned = await createOwnedWorkspace(temp);
+        const globalConfig = path.join(owned.workspacePath, "release.global.npmrc");
+        await writeFile(globalConfig, "preserve existing file");
+        await assert.rejects(createManagerConfigFiles(owned.workspacePath), { code: "EEXIST" });
+        assert.equal(await readFile(globalConfig, "utf8"), "preserve existing file");
+        await cleanupOwnedWorkspace(temp, owned.runId);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("builds shell-free Windows npm and pnpm invocations with intact spaced arguments", async () => {
+    const temp = await temporaryDirectory("BadgeStyler package manager paths ");
+    try {
+        const npm = await packageManagerFixture(temp, "npm");
+        const pnpm = await packageManagerFixture(temp, "pnpm");
+        const pathWithSpaces = path.join(temp, "path with spaces", "output.tgz");
+        for (const [command, fixture, args, expectedCommand, expectedArgs] of [
+            ["npm", npm, ["pack", "--json", pathWithSpaces], process.execPath, [npm.target, "pack", "--json", pathWithSpaces]],
+            ["pnpm", pnpm, ["install", "--lockfile-only", pathWithSpaces], pnpm.target, ["install", "--lockfile-only", pathWithSpaces]]
+        ]) {
+            const invocation = resolveManagerInvocation(command, args, {
+                platform: "win32",
+                pathApi: path,
+                nodeExecutable: fixture.nodeExecutable ?? process.execPath,
+                shimPathResolver: () => fixture.shimPath,
+                spawn: command === "npm" ? mockedNpmPrefixSpawn(path.join(temp, "missing npm prefix")) : undefined
+            });
+            const resolvedCommand = command === "npm" ? fixture.nodeExecutable : expectedCommand;
+            assert.equal(invocation.command, resolvedCommand);
+            assert.deepEqual(invocation.args, expectedArgs);
+            assert.equal(invocation.shell, false);
+        }
+
+        for (const [command, fixture] of [["npm", npm], ["pnpm", pnpm]]) {
+            let call;
+            const output = executeManager(command, ["--version", pathWithSpaces], {}, {
+                platform: "win32",
+                pathApi: path,
+                nodeExecutable: fixture.nodeExecutable ?? process.execPath,
+                shimPathResolver: () => fixture.shimPath
+            }, (executable, args, options) => {
+                if (command === "npm" && args[0] === fixture.prefixScript) {
+                    return { status: 0, stdout: `${path.join(temp, "missing npm prefix")}\r\n`, stderr: "" };
+                }
+                call = { executable, args, options };
+                return { status: 0, stdout: "ok\n", stderr: "" };
+            });
+            assert.equal(output, "ok");
+            assert.equal(call.options.shell, false);
+            assert.equal(call.args.at(-1), pathWithSpaces);
+        }
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("accepts single-backslash shim paths and rejects doubled-backslash variants", async () => {
+    const temp = await temporaryDirectory("BadgeStyler shim separators ");
+    try {
+        const npm = await packageManagerFixture(temp, "npm");
+        const pnpm = await packageManagerFixture(temp, "pnpm");
+        const resolverOptions = fixture => ({
+            platform: "win32",
+            pathApi: path,
+            nodeExecutable: fixture.nodeExecutable ?? process.execPath,
+            shimPathResolver: () => fixture.shimPath,
+            spawn: mockedNpmPrefixSpawn(path.join(temp, "missing npm prefix"))
+        });
+
+        assert.equal(resolveManagerInvocation("npm", ["--version"], resolverOptions(npm)).shell, false);
+        assert.equal(resolveManagerInvocation("pnpm", ["--version"], resolverOptions(pnpm)).shell, false);
+
+        const npmContents = await readFile(npm.shimPath, "utf8");
+        const npmSingleSeparator = String.raw`%~dp0\node.exe`;
+        const npmDoubledSeparators = String.raw`%~dp0\\node.exe`;
+        assert.ok(npmContents.includes(npmSingleSeparator));
+        await writeFile(npm.shimPath, npmContents.replace(npmSingleSeparator, npmDoubledSeparators));
+        assert.throws(() => resolveManagerInvocation("npm", ["--version"], resolverOptions(npm)), /invocation structure differs/);
+
+        const pnpmContents = await readFile(pnpm.shimPath, "utf8");
+        const pnpmSingleSeparator = String.raw`"%dp0%\node_modules\pnpm\pnpm.exe"`;
+        const pnpmDoubledSeparators = String.raw`"%dp0%\\node_modules\\pnpm\\pnpm.exe"`;
+        assert.ok(pnpmContents.includes(pnpmSingleSeparator));
+        await writeFile(pnpm.shimPath, pnpmContents.replace(pnpmSingleSeparator, pnpmDoubledSeparators));
+        assert.throws(() => resolveManagerInvocation("pnpm", ["--version"], resolverOptions(pnpm)), /invocation structure differs/);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("resolves the npm CLI target selected by the shim's prefix fallback", async () => {
+    const temp = await temporaryDirectory("BadgeStyler npm prefix fallback ");
+    try {
+        const npm = await packageManagerFixture(temp, "npm");
+        const prefix = path.join(temp, "global npm prefix with spaces");
+        const selectedPackage = path.join(prefix, "node_modules", "npm");
+        const selectedCli = path.join(selectedPackage, "bin", "npm-cli.js");
+        await mkdir(path.dirname(selectedCli), { recursive: true });
+        await writeFile(path.join(selectedPackage, "package.json"), JSON.stringify({ name: "npm", version: "11.21.3" }));
+        await writeFile(selectedCli, "selected global npm CLI");
+
+        const invocation = resolveManagerInvocation("npm", ["pack", "--json"], {
+            platform: "win32",
+            pathApi: path,
+            nodeExecutable: npm.nodeExecutable,
+            shimPathResolver: () => npm.shimPath,
+            spawn: mockedNpmPrefixSpawn(prefix)
+        });
+        assert.equal(invocation.command, npm.nodeExecutable);
+        assert.deepEqual(invocation.args, [selectedCli, "pack", "--json"]);
+        assert.equal(invocation.shell, false);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects missing, unexpected, and unsupported Windows package-manager layouts", async () => {
+    const temp = await temporaryDirectory("BadgeStyler unsupported tools ");
+    try {
+        const npm = await packageManagerFixture(temp, "npm");
+        const pnpm = await packageManagerFixture(temp, "pnpm");
+        const wrongShim = path.join(temp, "wrong.cmd");
+        await writeFile(wrongShim, "unsupported shim");
+        assert.throws(() => resolveWindowsPackageManager("npm", wrongShim, { pathApi: path }), /expected npm\.cmd/);
+        await rm(npm.target);
+        assert.throws(() => resolveManagerInvocation("npm", ["--version"], {
+            platform: "win32", pathApi: path, nodeExecutable: npm.nodeExecutable,
+            shimPathResolver: () => npm.shimPath,
+            spawn: mockedNpmPrefixSpawn(path.join(temp, "missing npm prefix"))
+        }), /expected file is missing/);
+        await writeFile(npm.target, "fixture entry point");
+        await rm(pnpm.target);
+        assert.throws(() => resolveManagerInvocation("pnpm", ["--version"], {
+            platform: "win32", pathApi: path, shimPathResolver: () => pnpm.shimPath
+        }), /expected file is missing/);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects npm shims whose target is only mentioned or whose invocation is altered", async () => {
+    const temp = await temporaryDirectory("BadgeStyler invalid npm shim ");
+    try {
+        const npm = await packageManagerFixture(temp, "npm");
+        const canonical = await readFile(npm.shimPath, "utf8");
+        const cases = [
+            ["target in comment", `@ECHO OFF\r\n:: ${npm.target}\r\n`],
+            ["target in unused variable", canonical.replace('"%NODE_EXE%" "%NPM_CLI_JS%" %*', '"%NODE_EXE%" "%~dp0\\node_modules\\npm\\bin\\other.js" %*')],
+            ["different executable", canonical.replace('"%NODE_EXE%" "%NPM_CLI_JS%" %*', '"%~dp0\\other.exe" "%NPM_CLI_JS%" %*')],
+            ["additional command", canonical.replace('"%NODE_EXE%" "%NPM_CLI_JS%" %*', 'CALL extra.exe\r\n"%NODE_EXE%" "%NPM_CLI_JS%" %*')]
+        ];
+        for (const [label, contents] of cases) {
+            await writeFile(npm.shimPath, contents);
+            assert.throws(() => resolveManagerInvocation("npm", ["--version"], {
+                platform: "win32",
+                pathApi: path,
+                nodeExecutable: npm.nodeExecutable,
+                shimPathResolver: () => npm.shimPath,
+                spawn: mockedNpmPrefixSpawn(path.join(temp, "missing npm prefix"))
+            }), /invocation structure differs/ , label);
+        }
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("rejects incorrect npm identity and pnpm version metadata", async () => {
+    const temp = await temporaryDirectory("BadgeStyler incorrect manager metadata ");
+    try {
+        const npm = await packageManagerFixture(temp, "npm");
+        const pnpm = await packageManagerFixture(temp, "pnpm");
+        const npmMetadata = path.join(path.dirname(npm.shimPath), "node_modules", "npm", "package.json");
+        const pnpmMetadata = path.join(path.dirname(pnpm.shimPath), "node_modules", "pnpm", "package.json");
+        await writeFile(npmMetadata, JSON.stringify({ name: "not-npm", version: "11.21.3" }));
+        assert.throws(() => resolveManagerInvocation("npm", ["--version"], {
+            platform: "win32", pathApi: path, nodeExecutable: npm.nodeExecutable,
+            shimPathResolver: () => npm.shimPath,
+            spawn: mockedNpmPrefixSpawn(path.join(temp, "missing npm prefix"))
+        }), /package identity is not-npm/);
+
+        await writeFile(pnpmMetadata, JSON.stringify({ name: "pnpm", version: "12.17.0" }));
+        assert.throws(() => resolveManagerInvocation("pnpm", ["--version"], {
+            platform: "win32", pathApi: path, shimPathResolver: () => pnpm.shimPath
+        }), /expected version 12\.18\.0/);
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+});
+
+test("retains staging argument, source SHA, and exact version validation", () => {
+    assert.equal(validateSourceSha("a".repeat(40), "BadgeStyler SHA"), "a".repeat(40));
+    assert.throws(() => validateSourceSha("a".repeat(39), "BadgeStyler SHA"), /40-character/);
+    assert.deepEqual(parseVersion("26.14.0", "Node version"), [26, 14, 0]);
+    assert.throws(() => parseVersion("26.14", "Node version"), /exact x\.y\.z/);
+    assert.throws(() => parseStageArgs(["--badge-sha", "one", "--badge-sha", "two"]), /Duplicate argument/);
+    assert.throws(() => assertKnownArgs(new Map([["--unknown", "value"]])), /Unknown option/);
+    assert.doesNotThrow(() => assertKnownArgs(new Map([["--badge-sha", "a".repeat(40)]])));
+});
 
 test("derives the current canonical 80 filenames and confirms adapter import equality", async () => {
     const resource = await readFile(path.join(projectRoot, "src/resources/artworkFiles.ts"), "utf8");
@@ -383,6 +701,7 @@ test("cleanup requires a present, valid, matching ownership marker", async () =>
         const invalidMarker = await createOwnedWorkspace(temp, [protectedDir]);
         await writeFile(path.join(invalidMarker.workspacePath, "workspace-owner.json"), "not-json");
         await assert.rejects(cleanupOwnedWorkspace(temp, invalidMarker.runId, [protectedDir]), /JSON/);
+        assert.equal(await readFile(path.join(invalidMarker.workspacePath, "workspace-owner.json"), "utf8"), "not-json");
 
         const mismatchedMarker = await createOwnedWorkspace(temp, [protectedDir]);
         await writeFile(path.join(mismatchedMarker.workspacePath, "workspace-owner.json"), JSON.stringify({ ...mismatchedMarker.marker, runId: "00000000-0000-4000-8000-000000000000" }));
@@ -390,6 +709,47 @@ test("cleanup requires a present, valid, matching ownership marker", async () =>
     } finally {
         await rm(temp, { recursive: true, force: true });
         await rm(protectedDir, { recursive: true, force: true });
+    }
+});
+
+test("cleanup removes only the owned workspace and leaves protected and unowned directories intact", async () => {
+    const temp = await temporaryDirectory();
+    const protectedCheckout = await temporaryDirectory("badgestyler-protected-checkout-");
+    try {
+        const sentinel = path.join(protectedCheckout, "working-tree-sentinel.txt");
+        await writeFile(sentinel, "preserve development checkout");
+        const owned = await createOwnedWorkspace(temp, [protectedCheckout]);
+        const unownedPath = path.join(temp, "unowned-workspace");
+        await mkdir(unownedPath);
+        await writeFile(path.join(unownedPath, "keep.txt"), "unowned");
+
+        await cleanupOwnedWorkspace(temp, owned.runId, [protectedCheckout]);
+        assert.equal((await readdir(temp)).includes(path.basename(owned.workspacePath)), false);
+        assert.equal(await readFile(sentinel, "utf8"), "preserve development checkout");
+        assert.equal(await readFile(path.join(unownedPath, "keep.txt"), "utf8"), "unowned");
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+        await rm(protectedCheckout, { recursive: true, force: true });
+    }
+});
+
+test("failed ownership validation leaves an unowned workspace untouched", async () => {
+    const temp = await temporaryDirectory();
+    const protectedCheckout = await temporaryDirectory("badgestyler-protected-checkout-");
+    const runId = "00000000-0000-4000-8000-000000000001";
+    try {
+        const unownedPath = path.join(temp, `badgestyler-e3.3-${runId}`);
+        await mkdir(unownedPath);
+        await writeFile(path.join(unownedPath, "keep.txt"), "unowned workspace");
+        const sentinel = path.join(protectedCheckout, "working-tree-sentinel.txt");
+        await writeFile(sentinel, "preserve development checkout");
+
+        await assert.rejects(cleanupOwnedWorkspace(temp, runId, [protectedCheckout]), /ENOENT/);
+        assert.equal(await readFile(path.join(unownedPath, "keep.txt"), "utf8"), "unowned workspace");
+        assert.equal(await readFile(sentinel, "utf8"), "preserve development checkout");
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+        await rm(protectedCheckout, { recursive: true, force: true });
     }
 });
 

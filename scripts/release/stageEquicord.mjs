@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
@@ -55,7 +56,7 @@ function usage() {
     ].join("\n");
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
     const values = new Map();
     for (let index = 0; index < argv.length; index++) {
         const key = argv[index];
@@ -68,13 +69,19 @@ function parseArgs(argv) {
     return values;
 }
 
+const STAGE_ARGUMENTS = new Set(["--badge-sha", "--equicord-sha", "--temp-root", "--protected-equicord-checkout", "--node-version", "--npm-version"]);
+
+export function assertKnownStageArguments(args) {
+    for (const key of args.keys()) if (!STAGE_ARGUMENTS.has(key)) throw new Error(`Unknown option ${key}\n${usage()}`);
+}
+
 function required(values, key) {
     const value = values.get(key);
     if (!value) throw new Error(`Missing required option ${key}\n${usage()}`);
     return value;
 }
 
-function parseExactVersion(value, name) {
+export function parseExactVersion(value, name) {
     if (!/^\d+\.\d+\.\d+$/.test(value)) throw new Error(`${name} must be an exact x.y.z version; received ${JSON.stringify(value)}`);
     return value.split(".").map(Number);
 }
@@ -97,12 +104,12 @@ function satisfiesSimpleNodeEngine(engine, actual) {
     return atLeastVersion(actual, minimum.join("."));
 }
 
-function execute(command, args, options = {}) {
-    const result = spawnSync(command, args, {
+function execute(command, args, options = {}, spawn = spawnSync) {
+    const result = spawn(command, args, {
         cwd: options.cwd,
-        env: { ...process.env, ...options.env },
+        env: options.replaceEnvironment ? options.env : { ...process.env, ...options.env },
         encoding: "utf8",
-        shell: options.shell ?? false,
+        shell: false,
         windowsHide: true,
         maxBuffer: 16 * 1024 * 1024
     });
@@ -114,31 +121,288 @@ function execute(command, args, options = {}) {
     return result.stdout.trim();
 }
 
-function isolatedPackageManagerEnvironment(overrides) {
-    const env = { ...process.env };
+function isolatedPackageManagerEnvironment(overrides, inheritedEnvironment = process.env) {
+    const env = { ...inheritedEnvironment };
     for (const key of Object.keys(env)) {
         if (/^npm_config_/i.test(key)) delete env[key];
     }
     return { ...env, ...overrides };
 }
 
-function versionCommand(command, args, env = {}) {
-    const windows = process.platform === "win32";
-    return execute(windows ? `${command}.cmd` : command, args, {
-        shell: windows,
-        env: { COREPACK_ENABLE_NETWORK: "0", ...env }
+function assertExpectedFile(filePath, label, pathApi) {
+    let stats;
+    try {
+        stats = lstatSync(filePath);
+    } catch (error) {
+        if (error.code === "ENOENT") throw new Error(`Unsupported Windows ${label} layout: expected file is missing at ${filePath}`);
+        throw error;
+    }
+    if (!stats.isFile() || stats.isSymbolicLink() || Boolean(stats.attributes & 0x400)) {
+        throw new Error(`Unsupported Windows ${label} layout: expected a regular file at ${filePath}`);
+    }
+    return pathApi.resolve(filePath);
+}
+
+function findWindowsCommandShim(command, environment = process.env, pathApi = path.win32) {
+    if (command !== "npm" && command !== "pnpm") throw new Error(`Unsupported package manager: ${command}`);
+    const pathValue = Object.entries(environment).find(([key]) => key.toLowerCase() === "path")?.[1] ?? "";
+    for (const rawDirectory of pathValue.split(pathApi.delimiter)) {
+        const directory = rawDirectory.trim().replace(/^"(.*)"$/, "$1");
+        if (!directory) continue;
+        const candidate = pathApi.join(directory, `${command}.cmd`);
+        try {
+            lstatSync(candidate);
+        } catch (error) {
+            if (error.code === "ENOENT") continue;
+            throw error;
+        }
+        return assertExpectedFile(candidate, `${command}.cmd shim`, pathApi);
+    }
+    throw new Error(`Could not find ${command}.cmd in PATH`);
+}
+
+const NPM_SHIM_LINES = [
+    ":: Created by npm, please don't edit manually.",
+    "@ECHO OFF",
+    "",
+    "SETLOCAL",
+    "",
+    String.raw`SET "NODE_EXE=%~dp0\node.exe"`,
+    'IF NOT EXIST "%NODE_EXE%" (',
+    '  SET "NODE_EXE=node"',
+    ")",
+    "",
+    String.raw`SET "NPM_PREFIX_JS=%~dp0\node_modules\npm\bin\npm-prefix.js"`,
+    String.raw`SET "NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"`,
+    'FOR /F "delims=" %%F IN (\'CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"\') DO (',
+    String.raw`  SET "NPM_PREFIX_NPM_CLI_JS=%%F\node_modules\npm\bin\npm-cli.js"`,
+    ")",
+    'IF EXIST "%NPM_PREFIX_NPM_CLI_JS%" (',
+    '  SET "NPM_CLI_JS=%NPM_PREFIX_NPM_CLI_JS%"',
+    ")",
+    "",
+    '"%NODE_EXE%" "%NPM_CLI_JS%" %*'
+];
+
+const PNPM_SHIM_LINES = [
+    "@ECHO off",
+    "GOTO start",
+    ":find_dp0",
+    "SET dp0=%~dp0",
+    "EXIT /b",
+    ":start",
+    "SETLOCAL",
+    "CALL :find_dp0",
+    String.raw`"%dp0%\node_modules\pnpm\pnpm.exe"   %*`
+];
+
+function assertSupportedShim(command, shimContents) {
+    const normalized = shimContents.replace(/\r\n/g, "\n").replace(/\n$/, "");
+    const expected = (command === "npm" ? NPM_SHIM_LINES : PNPM_SHIM_LINES).join("\n");
+    if (normalized !== expected) {
+        throw new Error(`Unsupported Windows ${command}.cmd shim: invocation structure differs from the validated ${command} layout`);
+    }
+    const lines = normalized.split("\n");
+    const invocation = lines.at(-1);
+    if (command === "npm") {
+        const nodePath = /^SET "NODE_EXE=(%~dp0\\node\.exe)"$/i.exec(lines[5])?.[1];
+        const prefixPath = /^SET "NPM_PREFIX_JS=(%~dp0\\node_modules\\npm\\bin\\npm-prefix\.js)"$/i.exec(lines[10])?.[1];
+        const defaultCliPath = /^SET "NPM_CLI_JS=(%~dp0\\node_modules\\npm\\bin\\npm-cli\.js)"$/i.exec(lines[11])?.[1];
+        const fallbackSuffix = /^  SET "NPM_PREFIX_NPM_CLI_JS=%%F(\\node_modules\\npm\\bin\\npm-cli\.js)"$/i.exec(lines[13])?.[1];
+        if (!nodePath || !prefixPath || !defaultCliPath || !fallbackSuffix || !/^"%NODE_EXE%" "%NPM_CLI_JS%" %\*$/i.test(invocation)) {
+            throw new Error("Unsupported Windows npm.cmd shim: executable invocation is not recognized");
+        }
+        return { nodePath, prefixPath, defaultCliPath, fallbackSuffix, targetVariable: "NPM_CLI_JS" };
+    }
+
+    const target = /^"(%dp0%\\node_modules\\pnpm\\pnpm\.exe)" {3}%\*$/i.exec(invocation)?.[1];
+    if (!target) throw new Error("Unsupported Windows pnpm.cmd shim: executable invocation is not recognized");
+    return { targetPath: target, baseVariable: "dp0" };
+}
+
+function expandShimRelativePath(template, shimDirectory, pathApi) {
+    const relative = template.replace(/^%~dp0\\/i, "").replace(/^%dp0%\\/i, "");
+    if (relative === template || pathApi.isAbsolute(relative) || relative.split(/[\\/]/).some(part => part === ".." || !part)) {
+        throw new Error(`Unsupported Windows shim target path: ${template}`);
+    }
+    return pathApi.join(shimDirectory, ...relative.split(/[\\/]/));
+}
+
+function findWindowsNode(environment, pathApi) {
+    const pathValue = Object.entries(environment).find(([key]) => key.toLowerCase() === "path")?.[1] ?? "";
+    for (const rawDirectory of pathValue.split(pathApi.delimiter)) {
+        const directory = rawDirectory.trim().replace(/^"(.*)"$/, "$1");
+        if (!directory) continue;
+        const candidate = pathApi.join(directory, "node.exe");
+        try {
+            return assertExpectedFile(candidate, "Node executable", pathApi);
+        } catch (error) {
+            if (!/expected file is missing/.test(error.message)) throw error;
+        }
+    }
+    throw new Error("Could not find node.exe in PATH for the validated npm shim");
+}
+
+function assertSameWindowsPath(actual, expected, pathApi, label) {
+    const actualCanonical = realpathSync(actual);
+    const expectedCanonical = realpathSync(expected);
+    if (pathApi.resolve(actualCanonical).toLowerCase() !== pathApi.resolve(expectedCanonical).toLowerCase()) {
+        throw new Error(`Unsupported Windows npm shim: ${label} differs from the active Node executable`);
+    }
+}
+
+function resolveNpmPrefix(nodeExecutable, npmPrefixScript, cwd, environment, spawn, pathApi) {
+    const result = spawn(nodeExecutable, [npmPrefixScript], {
+        cwd,
+        env: environment,
+        encoding: "utf8",
+        shell: false,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024
+    });
+    if (result.error) throw new Error(`Could not resolve npm shim prefix: ${result.error.message}`);
+    if (result.status !== 0) throw new Error(`Could not resolve npm shim prefix (exit ${result.status}): ${result.stderr?.trim() ?? ""}`);
+    const output = result.stdout ?? "";
+    const prefixLines = output.replace(/\r\n/g, "\n").split("\n").filter(Boolean);
+    if (prefixLines.length !== 1 || !pathApi.isAbsolute(prefixLines[0])) {
+        throw new Error("Unsupported Windows npm shim: npm-prefix.js did not return one absolute prefix");
+    }
+    return prefixLines[0];
+}
+
+export function resolveWindowsPackageManager(command, shimPath, {
+    nodeExecutable = process.execPath,
+    pathApi = path.win32,
+    cwd,
+    environment = process.env,
+    spawn = spawnSync
+} = {}) {
+    if (command !== "npm" && command !== "pnpm") throw new Error(`Unsupported package manager: ${command}`);
+    const resolvedShim = assertExpectedFile(shimPath, `${command}.cmd shim`, pathApi);
+    if (pathApi.basename(resolvedShim).toLowerCase() !== `${command}.cmd`) {
+        throw new Error(`Unsupported Windows ${command} shim: expected ${command}.cmd, received ${resolvedShim}`);
+    }
+    const shimContents = readFileSync(resolvedShim, "utf8");
+    const shimInvocation = assertSupportedShim(command, shimContents);
+    const packageRoot = pathApi.join(pathApi.dirname(resolvedShim), "node_modules", command);
+    const packageManifestPath = pathApi.join(packageRoot, "package.json");
+    assertExpectedFile(packageManifestPath, `${command} package metadata`, pathApi);
+    let packageManifest;
+    try {
+        packageManifest = JSON.parse(readFileSync(packageManifestPath, "utf8"));
+    } catch (error) {
+        throw new Error(`Could not read installed Windows ${command} package metadata: ${error.message}`);
+    }
+    if (packageManifest.name !== command) throw new Error(`Unsupported Windows ${command} layout: package identity is ${packageManifest.name ?? "<missing>"}`);
+    if (command === "pnpm" && packageManifest.version !== PNPM_VERSION) {
+        throw new Error(`Unsupported Windows pnpm layout: expected version ${PNPM_VERSION}, received ${packageManifest.version ?? "<missing>"}`);
+    }
+
+    if (command === "npm") {
+        const shimDirectory = pathApi.dirname(resolvedShim);
+        const adjacentNode = expandShimRelativePath(shimInvocation.nodePath, shimDirectory, pathApi);
+        const shimNode = existsSync(adjacentNode)
+            ? assertExpectedFile(adjacentNode, "Node executable", pathApi)
+            : findWindowsNode(environment, pathApi);
+        assertSameWindowsPath(shimNode, nodeExecutable, pathApi, "NODE_EXE");
+        const prefixScript = assertExpectedFile(expandShimRelativePath(shimInvocation.prefixPath, shimDirectory, pathApi), "npm prefix helper", pathApi);
+        const localCliPath = assertExpectedFile(expandShimRelativePath(shimInvocation.defaultCliPath, shimDirectory, pathApi), "npm CLI", pathApi);
+        const globalPrefix = resolveNpmPrefix(shimNode, prefixScript, cwd, environment, spawn, pathApi);
+        const globalCliPath = pathApi.join(globalPrefix, ...shimInvocation.fallbackSuffix.slice(1).split("\\"));
+        let cliPath = localCliPath;
+        if (existsSync(globalCliPath)) cliPath = assertExpectedFile(globalCliPath, "npm CLI selected by shim", pathApi);
+        const selectedPackageRoot = pathApi.dirname(pathApi.dirname(cliPath));
+        const selectedManifest = JSON.parse(readFileSync(assertExpectedFile(pathApi.join(selectedPackageRoot, "package.json"), "selected npm package metadata", pathApi), "utf8"));
+        if (selectedManifest.name !== "npm") throw new Error(`Unsupported Windows npm shim: selected package identity is ${selectedManifest.name ?? "<missing>"}`);
+        return { command: nodeExecutable, argsPrefix: [cliPath], shell: false };
+    }
+
+    const executablePath = assertExpectedFile(expandShimRelativePath(shimInvocation.targetPath, pathApi.dirname(resolvedShim), pathApi), "pnpm executable", pathApi);
+    return { command: executablePath, argsPrefix: [], shell: false };
+}
+
+export function resolvePackageManagerInvocation(command, args, {
+    platform = process.platform,
+    environment = process.env,
+    nodeExecutable = process.execPath,
+    shimPathResolver = name => findWindowsCommandShim(name, environment),
+    pathApi = path.win32,
+    cwd,
+    spawn = spawnSync
+} = {}) {
+    if (command !== "npm" && command !== "pnpm") throw new Error(`Unsupported package manager: ${command}`);
+    if (!Array.isArray(args) || args.some(argument => typeof argument !== "string")) throw new Error("Package manager arguments must be an array of strings");
+    const resolved = platform === "win32"
+        ? resolveWindowsPackageManager(command, shimPathResolver(command), { nodeExecutable, pathApi, cwd, environment, spawn })
+        : { command, argsPrefix: [], shell: false };
+    return { command: resolved.command, args: [...resolved.argsPrefix, ...args], shell: false };
+}
+
+export function executePackageManager(command, args, options = {}, resolverOptions = {}, spawn = spawnSync) {
+    const environment = options.env ?? isolatedPackageManagerEnvironment({});
+    const invocation = resolvePackageManagerInvocation(command, args, {
+        ...resolverOptions,
+        environment,
+        cwd: options.cwd,
+        spawn
+    });
+    return execute(invocation.command, invocation.args, { ...options, env: environment, replaceEnvironment: true }, spawn);
+}
+
+function versionCommand(command, args, configPaths) {
+    return executePackageManager(command, args, {
+        env: packageManagerEnvironment(configPaths, { COREPACK_ENABLE_NETWORK: "0" })
     });
 }
 
-function validateToolchain(nodeVersion, npmVersion) {
+export async function createIsolatedNpmConfigFiles(workspacePath) {
+    const canonicalWorkspace = await realpath(workspacePath);
+    const paths = {
+        userConfig: path.join(canonicalWorkspace, "release.user.npmrc"),
+        globalConfig: path.join(canonicalWorkspace, "release.global.npmrc")
+    };
+    for (const [scope, filePath] of Object.entries(paths)) {
+        await writeFile(filePath, "", { flag: "wx" });
+        const stats = await assertRegularFile(filePath);
+        const canonicalFile = await realpath(filePath);
+        if (path.dirname(canonicalFile) !== canonicalWorkspace || stats.size !== 0 || (await readFile(canonicalFile)).length !== 0) {
+            throw new Error(`Isolated npm ${scope} configuration is invalid: ${filePath}`);
+        }
+    }
+    return paths;
+}
+
+export function packageManagerEnvironment(configPaths, overrides = {}, inheritedEnvironment = process.env) {
+    if (!configPaths?.userConfig || !configPaths?.globalConfig || configPaths.userConfig === configPaths.globalConfig) {
+        throw new Error("Isolated npm user and global config paths must be present and distinct");
+    }
+    return isolatedPackageManagerEnvironment({
+        ...overrides,
+        npm_config_userconfig: configPaths.userConfig,
+        npm_config_globalconfig: configPaths.globalConfig
+    }, inheritedEnvironment);
+}
+
+export function npmPackEnvironment(workspacePath, configPaths, inheritedEnvironment = process.env) {
+    return packageManagerEnvironment(configPaths, { npm_config_pack_destination: workspacePath }, inheritedEnvironment);
+}
+
+export function pnpmInstallEnvironment(configPaths, inheritedEnvironment = process.env) {
+    return packageManagerEnvironment(configPaths, {
+        COREPACK_ENABLE_NETWORK: "0",
+        NODE_ENV: "development"
+    }, inheritedEnvironment);
+}
+
+function validateToolchain(nodeVersion, npmVersion, npmConfigPaths) {
     parseExactVersion(nodeVersion, "Configured Node version");
     parseExactVersion(npmVersion, "Configured npm version");
     const actualNode = process.versions.node;
     if (actualNode !== nodeVersion) throw new Error(`Node toolchain mismatch: expected ${nodeVersion}, running ${actualNode}`);
     if (!atLeastVersion(actualNode, "22.18.0")) throw new Error(`BadgeStyler requires Node >=22.18.0; running ${actualNode}`);
-    const actualNpm = versionCommand("npm", ["--version"]);
+    const actualNpm = versionCommand("npm", ["--version"], npmConfigPaths);
     if (actualNpm !== npmVersion) throw new Error(`npm toolchain mismatch: expected ${npmVersion}, found ${actualNpm}`);
-    const actualPnpm = versionCommand("pnpm", ["--version"]);
+    const actualPnpm = versionCommand("pnpm", ["--version"], npmConfigPaths);
     if (actualPnpm !== PNPM_VERSION) throw new Error(`pnpm toolchain mismatch: expected ${PNPM_VERSION}, found ${actualPnpm}`);
     return { node: actualNode, npm: actualNpm, pnpm: actualPnpm };
 }
@@ -147,7 +411,7 @@ function runGit(args, cwd) {
     return execute("git", args, { cwd });
 }
 
-function validateFullCommitSha(value, name) {
+export function validateFullCommitSha(value, name) {
     if (!/^[0-9a-f]{40}$/i.test(value)) throw new Error(`${name} must be an explicit full 40-character commit SHA`);
     return value.toLowerCase();
 }
@@ -184,7 +448,7 @@ async function validateProtectedEquicordCheckout(checkoutPath) {
     return checkout;
 }
 
-async function runNpmPack(workspacePath, packageSourceDirectory, packageAllowList, packageManifest, npmConfigPath, packageSourceHashes) {
+async function runNpmPack(workspacePath, packageSourceDirectory, packageAllowList, packageManifest, npmConfigPaths, packageSourceHashes) {
     const expectedArchive = path.join(workspacePath, `${PACKAGE_NAME}-${PACKAGE_VERSION}.tgz`);
     const accidentalArchive = path.join(packageSourceDirectory, `${PACKAGE_NAME}-${PACKAGE_VERSION}.tgz`);
     try {
@@ -193,14 +457,9 @@ async function runNpmPack(workspacePath, packageSourceDirectory, packageAllowLis
     } catch (error) {
         if (error.code !== "ENOENT") throw error;
     }
-    const stdout = execute(process.platform === "win32" ? "npm.cmd" : "npm", ["pack", "--json", "--ignore-scripts"], {
+    const stdout = executePackageManager("npm", ["pack", "--json", "--ignore-scripts"], {
         cwd: packageSourceDirectory,
-        shell: process.platform === "win32",
-        env: isolatedPackageManagerEnvironment({
-            npm_config_pack_destination: workspacePath,
-            npm_config_userconfig: npmConfigPath,
-            npm_config_globalconfig: npmConfigPath
-        })
+        env: npmPackEnvironment(workspacePath, npmConfigPaths)
     });
     let output;
     try {
@@ -245,7 +504,7 @@ async function clonePinnedRepository(repository, expectedSha, checkoutDirectory,
     return checkoutDirectory;
 }
 
-async function prepareEquicordDependency(equicordDirectory, archivePath, npmConfigPath) {
+async function prepareEquicordDependency(equicordDirectory, archivePath, npmConfigPaths) {
     const packagePath = path.join(equicordDirectory, "package.json");
     const lockPath = path.join(equicordDirectory, "pnpm-lock.yaml");
     const equicordManifest = JSON.parse((await readFile(packagePath, "utf8")).replace(/^\uFEFF/, ""));
@@ -266,15 +525,9 @@ async function prepareEquicordDependency(equicordDirectory, archivePath, npmConf
     const manifestBytes = `${JSON.stringify(updatedManifest, null, 4)}\n`;
     await writeFile(packagePath, manifestBytes);
 
-    execute(process.platform === "win32" ? "pnpm.cmd" : "pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile"], {
+    executePackageManager("pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile"], {
         cwd: equicordDirectory,
-        shell: process.platform === "win32",
-        env: isolatedPackageManagerEnvironment({
-            COREPACK_ENABLE_NETWORK: "0",
-            npm_config_userconfig: npmConfigPath,
-            npm_config_globalconfig: npmConfigPath,
-            NODE_ENV: "development"
-        })
+        env: pnpmInstallEnvironment(npmConfigPaths)
     });
 
     const afterManifest = JSON.parse((await readFile(packagePath, "utf8")).replace(/^\uFEFF/, ""));
@@ -315,7 +568,6 @@ async function stageRelease(args) {
     const nodeExpected = required(args, "--node-version");
     const npmExpected = required(args, "--npm-version");
 
-    const toolchain = validateToolchain(nodeExpected, npmExpected);
     if (!path.isAbsolute(tempRootInput)) throw new Error("--temp-root must be an absolute path");
     const protectedEquicord = await validateProtectedEquicordCheckout(protectedEquicordInput);
     const badgeRoot = await realpath(PACKAGE_ROOT);
@@ -329,11 +581,11 @@ async function stageRelease(args) {
     let success = false;
     let stagingError;
     try {
+        const npmConfigPaths = await createIsolatedNpmConfigFiles(owner.workspacePath);
+        const toolchain = validateToolchain(nodeExpected, npmExpected, npmConfigPaths);
         const badgeSourceDirectory = path.join(owner.workspacePath, "badge-styler-source");
         await clonePinnedRepository(BADGESTYLER_REPOSITORY, badgeSha, badgeSourceDirectory, "BadgeStyler");
         const { manifest: badgePackage, packageAllowList } = await validateBadgeStylerSource(badgeSourceDirectory, badgeSha);
-        const npmConfigPath = path.join(owner.workspacePath, "release.npmrc");
-        await writeFile(npmConfigPath, "", { flag: "wx" });
         const resourceText = await readFile(path.join(badgeSourceDirectory, "src/resources/artworkFiles.ts"), "utf8");
         const adapterText = await readFile(path.join(badgeSourceDirectory, "src/adapters/equicord/assets.ts"), "utf8");
         const assetNames = deriveAssetManifest(resourceText, adapterText, ARTWORK_COUNT);
@@ -347,7 +599,7 @@ async function stageRelease(args) {
         }
         const packageSourceHashes = Object.fromEntries(await Promise.all(PACKAGE_SOURCE_FILES.map(async file => [file, await sha256File(path.join(badgeSourceDirectory, file))])));
 
-        const packageArchive = await runNpmPack(owner.workspacePath, badgeSourceDirectory, packageAllowList, badgePackage, npmConfigPath, packageSourceHashes);
+        const packageArchive = await runNpmPack(owner.workspacePath, badgeSourceDirectory, packageAllowList, badgePackage, npmConfigPaths, packageSourceHashes);
         await validateBadgeStylerSource(badgeSourceDirectory, badgeSha);
         const equicordDirectory = await clonePinnedRepository(EQUICORD_REPOSITORY, equicordSha, path.join(owner.workspacePath, "equicord"), "Equicord");
         const userpluginsDirectory = path.join(equicordDirectory, "src/userplugins");
@@ -363,7 +615,7 @@ async function stageRelease(args) {
         await assertExactEntries(pluginDirectory, { "index.ts": "file", "settings.ts": "file", "assets.ts": "file", assets: "directory" }, "BadgeStyler plugin directory");
         await assertExactEntries(stagedAssetDirectory, Object.fromEntries(assetNames.map(filename => [filename, "file"])), "BadgeStyler assets directory");
 
-        const dependency = await prepareEquicordDependency(equicordDirectory, packageArchive.path, npmConfigPath);
+        const dependency = await prepareEquicordDependency(equicordDirectory, packageArchive.path, npmConfigPaths);
         if (dependency.archiveSha256AfterLock !== packageArchive.sha256) throw new Error("BadgeStyler package archive changed while the dependency lock was being prepared");
         validateEquicordWorkspaceChanges(equicordDirectory);
         await assertUserpluginAllowList(userpluginsDirectory);
@@ -440,8 +692,7 @@ async function runCli() {
         return;
     }
 
-    const allowed = new Set(["--badge-sha", "--equicord-sha", "--temp-root", "--protected-equicord-checkout", "--node-version", "--npm-version"]);
-    for (const key of args.keys()) if (!allowed.has(key)) throw new Error(`Unknown option ${key}\n${usage()}`);
+    assertKnownStageArguments(args);
     const result = await stageRelease(args);
     process.stdout.write(`${JSON.stringify({ runId: result.runId, workspacePath: result.workspacePath, manifestPath: result.manifestPath })}\n`);
 }
