@@ -16,7 +16,7 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "test": "node --test tests/core/badgeRegistry.test.ts tests/resources/artworkFiles.test.ts tests/release/stageEquicord.test.mjs tests/release/validateEquicordBuild.test.mjs tests/release/assemblePayload.test.mjs",
+    "test": "node --test tests/core/badgeRegistry.test.ts tests/resources/artworkFiles.test.ts tests/release/stageEquicord.test.mjs tests/release/validateEquicordBuild.test.mjs tests/release/assemblePayload.test.mjs tests/release/verifyPayload.test.mjs",
     "typecheck": "tsc --project tsconfig.json"
   },
   "devDependencies": {
