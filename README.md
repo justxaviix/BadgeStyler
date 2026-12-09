@@ -1,6 +1,10 @@
 ﻿# BadgeStyler
 
 <p align="center">
+  <img src="repoArt/demo.png" width="600" alt="BadgeStyler Demonstration">
+</p>
+
+<p align="center">
   <img src="src/badgeStyler/assets/account-age-ten_years-mini.png" width="48" alt="Account Age badge">
   <img src="src/badgeStyler/assets/eternal-mini.png" width="48" alt="Game Time badge">
   <img src="src/badgeStyler/assets/game-variety-universalist-mini.png" width="48" alt="Game Variety badge">
