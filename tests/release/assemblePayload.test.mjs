@@ -405,6 +405,49 @@ test("assembles a deterministic payload from matching successful evidence", asyn
     assert.deepEqual(await Promise.all([data.stagingEvidencePath, data.buildEvidencePath, data.asarPath, path.join(data.workspace, `${PACKAGE_NAME}-${PACKAGE_VERSION}.tgz`)].map(file => readFile(file))), before);
 });
 
+test("accepts BOM-prefixed BadgeStyler and Equicord manifests and package lock without rewriting them", async t => {
+    const data = await fixture(t);
+    const jsonPaths = [
+        path.join(data.workspace, "badge-styler-source", "package.json"),
+        path.join(data.workspace, "badge-styler-source", "package-lock.json"),
+        path.join(data.workspace, "equicord", "package.json")
+    ];
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    const expectedBytes = [];
+    for (const filePath of jsonPaths) {
+        const original = await readFile(filePath);
+        const prefixed = Buffer.concat([bom, original]);
+        await writeFile(filePath, prefixed);
+        expectedBytes.push(prefixed);
+    }
+
+    const result = await runAssembly(data);
+    assert.ok(result);
+    assert.deepEqual(await Promise.all(jsonPaths.map(filePath => readFile(filePath))), expectedBytes);
+});
+
+test("rejects malformed BadgeStyler and Equicord JSON with file context", async t => {
+    const cases = [
+        {
+            relativePath: path.join("badge-styler-source", "package.json"),
+            label: "BadgeStyler package.json"
+        },
+        {
+            relativePath: path.join("badge-styler-source", "package-lock.json"),
+            label: "package-lock.json"
+        },
+        {
+            relativePath: path.join("equicord", "package.json"),
+            label: "Staged Equicord package.json"
+        }
+    ];
+    for (const item of cases) {
+        const data = await fixture(t);
+        await writeFile(path.join(data.workspace, item.relativePath), "{ malformed json");
+        await assert.rejects(runAssembly(data), error => error.message.includes(`${item.label} is invalid JSON`));
+    }
+});
+
 test("payload manifest serialization is stable for the same inputs", async t => {
     const data = await fixture(t);
     const first = await runAssembly(data);

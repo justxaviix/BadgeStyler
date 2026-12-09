@@ -18,6 +18,7 @@ import {
     deriveAssetManifest,
     derivePackageAllowList,
     isPathWithin,
+    parseJsonText,
     resolveOwnedWorkspace,
     sha256,
     validatePackageLock,
@@ -113,12 +114,7 @@ async function readRegularFileBytes(filePath, label = filePath) {
 }
 
 async function readJsonFile(filePath, label) {
-    try {
-        return JSON.parse((await readRegularFileBytes(filePath, label)).toString("utf8").replace(/^\uFEFF/, ""));
-    } catch (error) {
-        if (error instanceof SyntaxError) fail(`${label} is invalid JSON: ${error.message}`);
-        throw error;
-    }
+    return parseJsonText((await readRegularFileBytes(filePath, label)).toString("utf8"), label);
 }
 
 async function assertNoReparsePath(rootDirectory, candidatePath) {
@@ -275,7 +271,7 @@ async function validateStagedInputs(context) {
     await validateGitCheckout(badgeSource, badgeSha, "BadgeStyler", { clean: true, gitRead });
     await validateGitCheckout(equicord, equicordSha, "Equicord", { clean: false, gitRead });
     await assertUserpluginAllowList(path.join(equicord, "src", "userplugins"));
-    const packageManifest = JSON.parse((await readWorkspaceFile(workspace, path.join(badgeSource, "package.json"), "BadgeStyler package.json")).toString("utf8"));
+    const packageManifest = parseJsonText((await readWorkspaceFile(workspace, path.join(badgeSource, "package.json"), "BadgeStyler package.json")).toString("utf8"), "BadgeStyler package.json");
     validatePackageManifest(packageManifest);
     if (packageManifest.name !== PACKAGE_NAME || packageManifest.version !== PACKAGE_VERSION) fail("BadgeStyler package identity/version does not match the release contract");
     if (staging.package?.name !== PACKAGE_NAME || staging.package.version !== PACKAGE_VERSION || staging.package.private !== true) fail("Staging evidence does not confirm the private BadgeStyler 1.0.0 package");
@@ -349,7 +345,7 @@ async function validateStagedInputs(context) {
     if (staging.dependency?.name !== PACKAGE_NAME || staging.dependency.kind !== "devDependency" ||
         staging.dependency.specifier !== `file:../${path.basename(packageArchive)}` ||
         staging.dependency.lockfileValidation?.validated !== true) fail("Staging evidence does not confirm the expected internal package dependency");
-    const equicordManifest = JSON.parse((await readWorkspaceFile(workspace, path.join(equicord, "package.json"), "Staged Equicord package.json")).toString("utf8"));
+    const equicordManifest = parseJsonText((await readWorkspaceFile(workspace, path.join(equicord, "package.json"), "Staged Equicord package.json")).toString("utf8"), "Staged Equicord package.json");
     if (equicordManifest.devDependencies?.[PACKAGE_NAME] !== staging.dependency.specifier) fail("Staged Equicord dependency differs from staging evidence");
     if (await hashWorkspaceFile(workspace, path.join(equicord, "pnpm-lock.yaml")) !== staging.dependency.lockfileSha256) fail("Staged Equicord lockfile hash differs from staging evidence");
 

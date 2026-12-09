@@ -81,6 +81,15 @@ export function sha512Integrity(contents) {
     return `sha512-${createHash("sha512").update(contents).digest("base64")}`;
 }
 
+export function parseJsonText(text, label) {
+    try {
+        return JSON.parse(text.replace(/^\uFEFF/, ""));
+    } catch (error) {
+        if (error instanceof SyntaxError) fail(`${label} is invalid JSON: ${error.message}`);
+        throw error;
+    }
+}
+
 export async function sha256File(filePath) {
     return sha256(await readRegularFile(filePath));
 }
@@ -746,7 +755,7 @@ function sameIdentity(left, right) {
 
 export async function validatePackageLock(packageRoot, packageManifest) {
     const lockPath = path.join(packageRoot, "package-lock.json");
-    const lock = JSON.parse((await readRegularFile(lockPath)).toString("utf8"));
+    const lock = parseJsonText((await readRegularFile(lockPath)).toString("utf8"), "package-lock.json");
     if (lock.name !== packageManifest.name || lock.version !== packageManifest.version || lock.packages?.[""]?.name !== packageManifest.name || lock.packages?.[""]?.version !== packageManifest.version) {
         fail("package-lock.json root identity/version does not match package.json");
     }
