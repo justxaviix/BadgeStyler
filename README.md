@@ -1,30 +1,23 @@
-﻿<table align="center">
-  <tr>
-    <td></td>
-    <td align="center"><img src="assets/account-age-ten_years-mini.png" width="48" alt="Account Age badge"></td>
-    <td></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="assets/eternal-mini.png" width="48" alt="Game Time badge"></td>
-    <td align="center"><h1>BadgeStyler</h1></td>
-    <td align="center"><img src="assets/game-variety-universalist-mini.png" width="48" alt="Game Variety badge"></td>
-  </tr>
-  <tr>
-    <td></td>
-    <td align="center"><img src="assets/streaming-phenomenon-mini.png" width="48" alt="Streaming badge"></td>
-    <td></td>
-  </tr>
-</table>
+﻿# BadgeStyler
 
-<p align="center">Choose how achievement badges look on your own Discord profile.</p>
+<p align="center">
+  <img src="assets/account-age-ten_years-mini.png" width="48" alt="Account Age badge">
+  <img src="assets/eternal-mini.png" width="48" alt="Game Time badge">
+  <img src="assets/game-variety-universalist-mini.png" width="48" alt="Game Variety badge">
+  <img src="assets/streaming-phenomenon-mini.png" width="48" alt="Streaming badge">
+</p>
 
-<p align="center"><strong>Equicord</strong> · 4 categories · 40 tiers · GPL-3.0-or-later for code · In development</p>
+<p align="center">A plugin to choose how achievement badges look on your own Discord profile.</p>
+
+<p align="center"><strong>Equicord</strong> · 4 categories · 40 tiers · GPL-3.0-or-later</p>
+
+## Support
+
+Join the [Solasity Discord server](https://discord.gg/nAEFne5KBK) for support, questions and discussion.
 
 ## What BadgeStyler changes
 
-**Join our Discord for support:** https://discord.gg/nAEFne5KBK
-
-Choose the displayed tier name and artwork for four Discord achievement badges. BadgeStyler changes how they look; it does not change achievement statistics, progress, ownership or unlock status.
+Choose the displayed tier name and artwork for four Discord achievement badge categories. BadgeStyler changes their appearance without changing achievement statistics, progress, ownership or unlock status.
 
 Each category has ten tier appearances:
 
@@ -37,21 +30,27 @@ Each category has ten tier appearances:
 
 ## Profile scope and settings
 
-Your selections affect only your own profile. On other profiles, badges keep Discord's native appearance. A badge also keeps its native appearance if there is no valid custom selection. Every category starts at **Original**, and Equicord stores your selections per user in its plugin settings.
+Your selections affect only your own profile. Other profiles retain Discord's native badge appearance.
+
+A badge also retains its native appearance if there is no valid custom selection. Every category starts at **Original**, and Equicord stores your selections per user in its plugin settings.
 
 ## Requirements and compatibility
 
-BadgeStyler currently supports Equicord. Compatibility with specific Equicord versions has not yet been established. Vencord support is not available yet.
+BadgeStyler currently targets Equicord. Compatibility with specific Equicord versions has not yet been established.
+
+Vencord support is not currently available.
 
 ## Privacy and diagnostics
 
-You don't need a BadgeStyler account or a separate login. BadgeStyler has no backend, and your preferences are stored through Equicord's plugin settings.
+BadgeStyler does not require an account or separate login. It has no backend, and preferences are stored through Equicord's plugin settings.
 
-The Equicord adapter logs badge-rendering diagnostics to the console. Each entry includes the badge category, profile owner ID, current-user ID, whether those IDs match, selected tier, whether custom artwork resolved, and whether the native or custom image source was selected. It logs again when those details change for a rendering path and profile key.
+The Equicord plugin logs badge-rendering diagnostics to the console. Entries include the badge category, profile owner ID, current-user ID, whether those IDs match, selected tier, artwork resolution status and whether the native or custom image source was selected.
+
+Diagnostics are logged again when those details change for a rendering path and profile key.
 
 ## Development
 
-To work on BadgeStyler, use Node.js 22.18.0 or newer. From the project root, run:
+Use Node.js 22.18.0 or newer. From the project root, install dependencies and run the checks:
 
 ```sh
 npm ci
@@ -59,18 +58,26 @@ npm test
 npm run typecheck
 ```
 
-`npm test` runs the core and resource tests. `npm run typecheck` checks the standalone TypeScript project.
+`npm test` runs the internal badge registry tests. `npm run typecheck` checks the standalone TypeScript project.
+
+These checks do not verify runtime integration with Discord or Equicord. Plugin changes should also be tested in the Equicord environment.
 
 ## Project status
 
-We are preparing the first release for Equicord; BadgeStyler has not been publicly released. A Vencord adapter is planned for v1.1, but it is not implemented or supported yet. Shared-profile functionality remains future work.
+BadgeStyler is preparing for its first official release. The current integration target is Equicord.
+
+Vencord support is planned for a future release but has not been implemented. Shared-profile functionality is also future work.
 
 ## Licence and acknowledgements
 
-Xavi created and maintains BadgeStyler. The code is licensed under **GPL-3.0-or-later**. The Equicord adapter builds on parts of the existing Equicord implementation and uses Equicord-provided APIs. See [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) for upstream acknowledgements. BadgeStyler is not affiliated with or endorsed by Equicord or Vencord.
+BadgeStyler is maintained independently by Xavi. Its code is licensed under **GPL-3.0-or-later**.
 
-The badge artwork in BadgeStyler originates from Discord, and BadgeStyler does not claim ownership of it. The code licence does not establish a licence for the artwork or permission to redistribute it.
+The Equicord integration uses Equicord-provided APIs and builds on parts of the existing Equicord implementation. See [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) for upstream acknowledgements.
+
+BadgeStyler is not affiliated with or endorsed by Equicord or Vencord.
+
+The badge artwork originates from Discord. BadgeStyler does not claim ownership of this artwork, and the code licence does not establish a licence for the artwork or permission to redistribute it.
 
 ## Installation
 
-Installation instructions will be included with the first official release.
+Installation instructions will be provided with the first official release.

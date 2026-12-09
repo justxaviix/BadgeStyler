@@ -5,7 +5,7 @@
  * Equicord BadgeStyler implementation.
  */
 
-import type { BadgeCategory, BadgeTier } from "../core/badgeRegistry.ts";
+import type { BadgeCategory, BadgeTier } from "./badgeRegistry.ts";
 
 type BadgeArtworkFiles = {
     [Category in BadgeCategory]: {

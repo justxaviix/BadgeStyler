@@ -7,7 +7,7 @@ import {
     type BadgeCategory,
     type BadgeArtworkReferences,
     type BadgePreferences
-} from "../../src/core/badgeRegistry.ts";
+} from "../src/badgeStyler/badgeRegistry.ts";
 
 const ownerId = "user-123";
 

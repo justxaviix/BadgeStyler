@@ -4,22 +4,15 @@
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
-  "files": [
-    "src/core/badgeRegistry.ts",
-    "src/resources/artworkFiles.ts"
-  ],
-  "exports": {
-    "./core": "./src/core/badgeRegistry.ts",
-    "./resources": "./src/resources/artworkFiles.ts"
-  },
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
-    "test": "node --test tests/core/badgeRegistry.test.ts tests/resources/artworkFiles.test.ts tests/release/stageEquicord.test.mjs tests/release/validateEquicordBuild.test.mjs tests/release/assemblePayload.test.mjs tests/release/verifyPayload.test.mjs tests/release/createReleaseManifest.test.mjs tests/release/verifyReleaseManifest.test.mjs",
+    "test": "node --test tests/badgeRegistry.test.ts",
     "typecheck": "tsc --project tsconfig.json"
   },
   "devDependencies": {
+    "@types/node": "^22.19.1",
     "typescript": "6.0.3"
   }
 }

@@ -4,11 +4,13 @@ BadgeStyler is an independent project created and maintained by Xavi. It is not 
 
 ## Equicord and Vencord
 
-BadgeStyler's Equicord adapter uses host-provided APIs from Equicord: `@api/Settings`, `@utils/types`, and `@webpack/common`. The adapter adapts parts of the existing Equicord BadgeStyler implementation. Equicord declares GPL-3.0-or-later. Parts of the adapter retain the Vencord attribution from the existing Equicord plugin source; each extracted module identifies its upstream basis or BadgeStyler-specific reorganization in its header.
+BadgeStyler's Equicord integration uses host-provided APIs from Equicord: `@api/Settings`, `@utils/types`, and `@webpack/common`.
+
+The integration adapts parts of the existing Equicord BadgeStyler implementation. Equicord declares GPL-3.0-or-later. Parts of the adapted source retain Vencord attribution from the existing Equicord plugin source. Each extracted module identifies its upstream basis or BadgeStyler-specific reorganization in its header.
 
 - Equicord: https://github.com/Equicord/Equicord
-- Equicord license: https://github.com/Equicord/Equicord/blob/main/LICENSE
+- Equicord licence: https://github.com/Equicord/Equicord/blob/main/LICENSE
 - Vencord: https://github.com/Vendicated/Vencord
-- Vencord license: https://github.com/Vendicated/Vencord/blob/main/LICENSE
+- Vencord licence: https://github.com/Vendicated/Vencord/blob/main/LICENSE
 
-These acknowledgements describe upstream implementation context and host APIs. They do not identify Equicord or Vencord developers as direct BadgeStyler contributors and do not imply affiliation or endorsement.
+These acknowledgements document the upstream implementation and host APIs used by BadgeStyler. They do not identify Equicord or Vencord developers as direct BadgeStyler contributors, nor do they imply affiliation or endorsement.
