@@ -1,10 +1,10 @@
 ﻿# BadgeStyler
 
 <p align="center">
-  <img src="assets/account-age-ten_years-mini.png" width="48" alt="Account Age badge">
-  <img src="assets/eternal-mini.png" width="48" alt="Game Time badge">
-  <img src="assets/game-variety-universalist-mini.png" width="48" alt="Game Variety badge">
-  <img src="assets/streaming-phenomenon-mini.png" width="48" alt="Streaming badge">
+  <img src="src/badgeStyler/assets/account-age-ten_years-mini.png" width="48" alt="Account Age badge">
+  <img src="src/badgeStyler/assets/eternal-mini.png" width="48" alt="Game Time badge">
+  <img src="src/badgeStyler/assets/game-variety-universalist-mini.png" width="48" alt="Game Variety badge">
+  <img src="src/badgeStyler/assets/streaming-phenomenon-mini.png" width="48" alt="Streaming badge">
 </p>
 
 <p align="center">A plugin to choose how achievement badges look on your own Discord profile.</p>
