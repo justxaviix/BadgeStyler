@@ -40,7 +40,9 @@ A badge also retains its native appearance if there is no valid custom selection
 
 ## Requirements and compatibility
 
-BadgeStyler currently targets Equicord. Compatibility with specific Equicord versions has not yet been established.
+BadgeStyler currently targets Equicord.
+
+The v1.0.0 release has been tested against Equicord snapshot `2026-12-05` (commit `d4c6a3be8`). Compatibility with other Equicord versions has not yet been established.
 
 Vencord support is not currently available.
 
@@ -84,4 +86,13 @@ The badge artwork originates from Discord. BadgeStyler does not claim ownership 
 
 ## Installation
 
-Installation instructions will be provided with the first official release.
+BadgeStyler is an Equicord user plugin and requires an Equicord build from source.
+
+1. Download and extract the BadgeStyler release.
+2. Copy the `badgeStyler` folder into your Equicord `src/userplugins/` directory.
+3. Rebuild Equicord using the instructions in the [official Equicord custom plugin guide](https://docs.equicord.org/installing/custom-plugin/).
+4. Restart Discord and enable BadgeStyler in Equicord's plugin settings.
+
+**Compatibility:** BadgeStyler 1.0.0 has been tested against Equicord snapshot `d4c6a3be8` (2026-12-05). Compatibility with other versions has not yet been established.
+
+Equicord user plugins are community-developed and are not covered by Equicord's standard support.
