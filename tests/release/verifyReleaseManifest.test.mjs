@@ -41,7 +41,7 @@ function makeEvidence(embeddedSha, installerBytes) {
     };
     const rendererSha = "33".repeat(32);
     const build = {
-        schemaVersion: 1, runId: RUN, workspaceIdentity: { path: staging.workspaceIdentity.path, owner: "BadgeStyler E3.3", filesystem: { dev: "1", ino: "2" } }, sourceRevisions: SOURCE,
+        schemaVersion: 1, runId: RUN, validationId: VALIDATION, workspaceIdentity: { path: staging.workspaceIdentity.path, owner: "BadgeStyler E3.3", filesystem: { dev: "1", ino: "2" } }, sourceRevisions: SOURCE,
         originalSourceHashes: { "scripts/build/build.mjs": "44".repeat(32), "scripts/build/common.mjs": "55".repeat(32) }, restorationHashes: { "scripts/build/build.mjs": "44".repeat(32), "scripts/build/common.mjs": "55".repeat(32) }, toolchain: TOOLCHAIN,
         scanner: { kind: "discordDesktop", entries: [{ name: "badgeStyler", type: "directory", targetSuffix: null, decision: "included", generatedImport: { variable: "badgeStyler", specifier: "./userplugins/badgeStyler" }, generatedMapEntry: "[badgeStyler.name]:badgeStyler", metadata: { folderName: "src/userplugins/badgeStyler", userPlugin: true } }] },
         assets: { count: 80, records: assets.map(asset => ({ filename: asset.filename, importUri: `file://./assets/${asset.filename}?base64`, resolvedPath: `C:\\fixture\\workspace\\equicord\\src\\userplugins\\badgeStyler\\assets\\${asset.filename}`, sourceByteLength: 1, decodedByteLength: 1, sourceSha256: asset.sha256, decodedSha256: asset.sha256, decodedMatchesSource: true, emittedBase64Length: 4, emittedBase64Sha256: "12".repeat(32), metafileInput: `file-uri:file://./assets/${asset.filename}?base64`, bytesInOutput: 1, bundleLiteralPresent: true })) },
@@ -210,6 +210,33 @@ test("rejects duplicate-key, incomplete and source-mismatched evidence bytes", a
     const differentIds = structuredClone(value.expectedEvidenceIdentities);
     differentIds.buildValidation.sha256 = hash(differentBuild);
     await assert.rejects(verifyFinalReleaseManifest({ ...value, evidenceBytes: { ...value.evidenceBytes, buildValidation: differentBuild }, expectedEvidenceIdentities: differentIds }), /source revisions differ/);
+});
+
+test("binds the expected validation ID to the build-validation evidence bytes", async t => {
+    const value = await fixture(t);
+    const valid = await verifyFinalReleaseManifest(value);
+    assert.equal(valid.evidence.buildValidationSha256, value.expectedEvidenceIdentities.buildValidation.sha256);
+
+    const missingId = JSON.parse(value.evidenceBytes.buildValidation.toString("utf8"));
+    delete missingId.validationId;
+    const missingBytes = bytes(missingId);
+    const missingIdentities = structuredClone(value.expectedEvidenceIdentities);
+    missingIdentities.buildValidation.sha256 = hash(missingBytes);
+    await assert.rejects(verifyFinalReleaseManifest({ ...value, evidenceBytes: { ...value.evidenceBytes, buildValidation: missingBytes }, expectedEvidenceIdentities: missingIdentities }), /Build-validation evidence must contain exactly/);
+
+    const mismatchedId = JSON.parse(value.evidenceBytes.buildValidation.toString("utf8"));
+    mismatchedId.validationId = "d1b2c3d4-e5f6-4789-8abc-0123456789ab";
+    const mismatchedBytes = bytes(mismatchedId);
+    const mismatchedIdentities = structuredClone(value.expectedEvidenceIdentities);
+    mismatchedIdentities.buildValidation.sha256 = hash(mismatchedBytes);
+    await assert.rejects(verifyFinalReleaseManifest({ ...value, evidenceBytes: { ...value.evidenceBytes, buildValidation: mismatchedBytes }, expectedEvidenceIdentities: mismatchedIdentities }), /differs from the independently expected validation ID/);
+
+    const malformedId = JSON.parse(value.evidenceBytes.buildValidation.toString("utf8"));
+    malformedId.validationId = "not-a-uuid";
+    const malformedBytes = bytes(malformedId);
+    const malformedIdentities = structuredClone(value.expectedEvidenceIdentities);
+    malformedIdentities.buildValidation.sha256 = hash(malformedBytes);
+    await assert.rejects(verifyFinalReleaseManifest({ ...value, evidenceBytes: { ...value.evidenceBytes, buildValidation: malformedBytes }, expectedEvidenceIdentities: malformedIdentities }), /validationId must be a UUID/);
 });
 
 test("rejects incomplete or different-output packaging evidence", async t => {

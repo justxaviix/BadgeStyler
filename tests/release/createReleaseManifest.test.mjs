@@ -58,7 +58,7 @@ function makeEvidence(embeddedHash, installerHash, installerSize) {
     const rendererHash = "33".repeat(32);
     const pluginPaths = ["src/userplugins/badgeStyler/index.ts", "src/userplugins/badgeStyler/settings.ts", "src/userplugins/badgeStyler/assets.ts"];
     const build = {
-        schemaVersion: 1, runId: RUN, workspaceIdentity: { path: staging.workspaceIdentity.path, owner: "BadgeStyler E3.3", filesystem: { dev: "1", ino: "2" } }, sourceRevisions: SOURCE,
+        schemaVersion: 1, runId: RUN, validationId: VALIDATION, workspaceIdentity: { path: staging.workspaceIdentity.path, owner: "BadgeStyler E3.3", filesystem: { dev: "1", ino: "2" } }, sourceRevisions: SOURCE,
         originalSourceHashes: { "scripts/build/build.mjs": "44".repeat(32), "scripts/build/common.mjs": "55".repeat(32) },
         restorationHashes: { "scripts/build/build.mjs": "44".repeat(32), "scripts/build/common.mjs": "55".repeat(32) }, toolchain: TOOLCHAIN,
         scanner: { kind: "discordDesktop", entries: [{ name: "badgeStyler", type: "directory", targetSuffix: null, decision: "included", generatedImport: { variable: "badgeStyler", specifier: "./userplugins/badgeStyler" }, generatedMapEntry: "[badgeStyler.name]:badgeStyler", metadata: { folderName: "src/userplugins/badgeStyler", userPlugin: true } }] },

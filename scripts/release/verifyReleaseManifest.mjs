@@ -360,9 +360,11 @@ function validateEvidenceBundle(evidenceBytes, expectedEvidenceIdentities) {
     exact(stage.dependency.lockfileValidation, ["validated", "dependency", "specifier", "packageKey"], "Staging lockfile validation");
     if (stage.dependency.lockfileValidation.validated !== true || stage.dependency.lockfileValidation.dependency !== "badge-styler" || stage.dependency.lockfileValidation.specifier !== stage.dependency.specifier || stage.dependency.lockfileValidation.packageKey !== "badge-styler@1.0.0") fail("Staging lockfile validation did not pass for the expected dependency");
 
-    const buildKeys = ["schemaVersion", "runId", "workspaceIdentity", "sourceRevisions", "originalSourceHashes", "restorationHashes", "toolchain", "scanner", "assets", "renderer", "desktopAsar", "build", "validation"];
+    const buildKeys = ["schemaVersion", "runId", "validationId", "workspaceIdentity", "sourceRevisions", "originalSourceHashes", "restorationHashes", "toolchain", "scanner", "assets", "renderer", "desktopAsar", "build", "validation"];
     exact(build, buildKeys, "Build-validation evidence");
     if (build.schemaVersion !== 1 || build.runId !== stage.runId) fail("Build-validation run is not associated with staging");
+    if (!UUID.test(build.validationId ?? "")) fail("Build-validation evidence validationId must be a UUID v4");
+    if (build.validationId !== expectedEvidenceIdentities.buildValidation.validationId) fail("Build-validation evidence ID differs from the independently expected validation ID");
     exact(build.workspaceIdentity, ["path", "owner", "filesystem"], "Build workspaceIdentity");
     if (build.workspaceIdentity.path !== stage.workspaceIdentity.path || build.workspaceIdentity.owner !== SOURCE_OWNER) fail("Build-validation workspace differs from staging");
     exact(build.workspaceIdentity.filesystem, ["dev", "ino"], "Build workspace filesystem identity");

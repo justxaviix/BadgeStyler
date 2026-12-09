@@ -1000,10 +1000,11 @@ async function validateBuildOutputs(context, staged, build, metafilePath) {
     };
 }
 
-function validationContext(workspaceIdentity, staged, toolchain) {
+function validationContext(workspaceIdentity, staged, toolchain, validationId) {
     return {
         schemaVersion: 1,
         runId: workspaceIdentity.runId,
+        validationId,
         workspaceIdentity: {
             path: workspaceIdentity.workspacePath,
             owner: WORKSPACE_OWNER,
@@ -1026,13 +1027,13 @@ export async function validateEquicordBuild({ workspacePath, protectedEquicordCh
     const identity = await verifyWorkspaceIdentity(workspacePath, protectedEquicordCheckout);
     let staged;
     let toolchain;
-    const evidenceId = randomUUID();
-    const evidencePath = path.join(identity.workspacePath, `build-validation-${identity.runId}-${evidenceId}.json`);
-    const metafilePath = path.join(identity.workspacePath, `.build-validation-metafile-${identity.runId}-${evidenceId}.json`);
+    const validationId = randomUUID();
+    const evidencePath = path.join(identity.workspacePath, `build-validation-${identity.runId}-${validationId}.json`);
+    const metafilePath = path.join(identity.workspacePath, `.build-validation-metafile-${identity.runId}-${validationId}.json`);
     let evidence = validationContext(identity, {
         badgeSha: identity.manifest.sourceRevisions.badgeStyler,
         equicordSha: identity.manifest.sourceRevisions.equicord
-    }, identity.manifest.toolchain);
+    }, identity.manifest.toolchain, validationId);
     let instrumentationState;
     let buildResult;
     let failure = null;
@@ -1041,7 +1042,7 @@ export async function validateEquicordBuild({ workspacePath, protectedEquicordCh
     try {
         staged = await verifyStagedInputs(identity);
         toolchain = await verifyToolchain(identity.workspacePath, staged.equicordDirectory, identity.manifest);
-        evidence = validationContext(identity, staged, toolchain);
+        evidence = validationContext(identity, staged, toolchain, validationId);
         const environment = buildEnvironment(toolchain, staged.assetDirectory, staged.assetNames, metafilePath);
 
         instrumentationState = await prepareInstrumentation({
@@ -1108,7 +1109,7 @@ export async function validateEquicordBuild({ workspacePath, protectedEquicordCh
 
     if (failure) throw new Error(`Equicord build validation failed${evidencePath ? `; evidence: ${evidencePath}` : ""}: ${failure.message}`, { cause: failure });
     if (!evidence?.validation.passed) throw new Error(`Equicord build validation did not pass${evidencePath ? `; evidence: ${evidencePath}` : ""}`);
-    return { evidencePath, evidence };
+    return { validationId, evidencePath, evidence };
 }
 
 function parseArguments(argv) {
@@ -1126,7 +1127,7 @@ function parseArguments(argv) {
 
 async function runCli() {
     const result = await validateEquicordBuild(parseArguments(process.argv.slice(2)));
-    process.stdout.write(`${JSON.stringify({ validation: "passed", evidencePath: result.evidencePath })}\n`);
+    process.stdout.write(`${JSON.stringify({ validation: "passed", validationId: result.validationId, evidencePath: result.evidencePath })}\n`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
