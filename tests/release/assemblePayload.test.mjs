@@ -287,7 +287,7 @@ async function fixture(t) {
         originalSourceHashes: { ...ROOT_HASHES },
         restorationHashes: { ...ROOT_HASHES },
         toolchain: { ...staging.toolchain, configs: { userConfig: "ignored", globalConfig: "ignored" } },
-        scanner: [{
+        scanner: {
             kind: "discordDesktop",
             entries: [{
                 name: "badgeStyler",
@@ -298,7 +298,7 @@ async function fixture(t) {
                 generatedMapEntry: "[badgeStyler.name]:badgeStyler",
                 metadata: { folderName: "src/userplugins/badgeStyler", userPlugin: true }
             }]
-        }],
+        },
         assets: { count: assetRecords.length, records: assetRecords },
         renderer: rendererEvidence,
         desktopAsar: {
@@ -426,6 +426,31 @@ test("rejects failed build-validation evidence", async t => {
     const data = await fixture(t);
     await rewriteBuild(data, evidence => { evidence.validation = { passed: false, failures: ["fixture failure"] }; });
     await assert.rejects(runAssembly(data), /failed or incomplete/);
+});
+
+test("accepts the persisted desktop scanner object format", async t => {
+    const data = await fixture(t);
+    assert.equal(!Array.isArray(data.build.scanner), true);
+    const result = await runAssembly(data);
+    assert.ok(result);
+});
+
+test("rejects missing persisted scanner evidence", async t => {
+    const data = await fixture(t);
+    await rewriteBuild(data, evidence => { delete evidence.scanner; });
+    await assert.rejects(runAssembly(data), /one persisted desktop plugin scanner object/);
+});
+
+test("rejects an array in place of the persisted scanner object", async t => {
+    const data = await fixture(t);
+    await rewriteBuild(data, evidence => { evidence.scanner = [evidence.scanner]; });
+    await assert.rejects(runAssembly(data), /one persisted desktop plugin scanner object/);
+});
+
+test("persisted scanner objects still pass the strict scanner content checks", async t => {
+    const data = await fixture(t);
+    await rewriteBuild(data, evidence => { evidence.scanner.entries[0].decision = "excluded"; });
+    await assert.rejects(runAssembly(data), /Desktop scanner did not discover and include the expected BadgeStyler/);
 });
 
 test("rejects BadgeStyler source revision mismatch", async t => {

@@ -254,7 +254,10 @@ async function validateWorkspace({ workspacePath, stagingEvidencePath, buildEvid
     if (staging.userplugins?.validation !== "passed" || staging.userplugins.badgeStylerRBExcluded !== true) fail("Staging evidence does not confirm successful userplugin validation and badgeStylerRB exclusion");
     sameStringSet(staging.userplugins.allowedDirectories, ["badgeStyler"], "Staging plugin allow-list");
     sameStringSet(staging.userplugins.actualDirectories, ["badgeStyler"], "Staged plugin directories");
-    validateScannerEvidence(build.scanner);
+    if (!build.scanner || typeof build.scanner !== "object" || Array.isArray(build.scanner)) {
+        fail("Build evidence must contain one persisted desktop plugin scanner object");
+    }
+    validateScannerEvidence([build.scanner]);
 
     return { canonicalWorkspace, runId, buildValidationId: buildNameMatch[1], staging, build, owner, stagingBytes, buildBytes, badgeSha, equicordSha };
 }
