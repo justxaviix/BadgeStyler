@@ -5,9 +5,10 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": [],
+    "types": ["node"],
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/core/**/*.ts", "src/resources/**/*.ts"]
+  "include": ["src/badgeStyler/badgeRegistry.ts", "src/badgeStyler/artworkFiles.ts", "tests/badgeRegistry.test.ts"]
 }

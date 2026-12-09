@@ -1,12 +1,22 @@
 /*
+ * Vencord, a Discord client mod
+ * Copyright (c) 2026 Vendicated and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later
- *
- * The Equicord asset-loader integration is reorganized from the existing
- * BadgeStyler implementation.
  */
 
-import { BADGE_ARTWORK_FILES } from "badge-styler/resources";
-import type { BadgeArtworkReference, BadgeArtworkReferences, BadgeCategory } from "badge-styler/core";
+import { definePluginSettings } from "@api/Settings";
+import definePlugin, { OptionType, type PluginSettingComponentProps } from "@utils/types";
+import { React, Select, UserStore, useEffect, useStateFromStores } from "@webpack/common";
+import {
+    BADGE_REGISTRY,
+    resolveBadgeArtwork,
+    type BadgeArtworkReference,
+    type BadgeArtworkReferences,
+    type BadgeCategory,
+    type BadgePreferences
+} from "./badgeRegistry";
+import { BADGE_ARTWORK_FILES } from "./artworkFiles";
+
 import casualMini from "file://./assets/casual-mini.png?base64";
 import casualTooltip from "file://./assets/casual-tooltip.svg?base64";
 import committedMini from "file://./assets/committed-mini.png?base64";
@@ -87,7 +97,171 @@ import streamingVisionaryMini from "file://./assets/streaming-visionary-mini.png
 import streamingVisionaryTooltip from "file://./assets/streaming-visionary-tooltip.svg?base64";
 import streamingPhenomenonMini from "file://./assets/streaming-phenomenon-mini.png?base64";
 import streamingPhenomenonTooltip from "file://./assets/streaming-phenomenon-tooltip.svg?base64";
-const assetContents = {    "casual-mini.png": casualMini,
+
+type ProfileTierMap = Record<string, string>;
+type ProfileMapSetting = "gameTimeProfiles" | "accountAgeProfiles" | "gameVarietyProfiles" | "streamingProfiles";
+type BadgeProfilePreferences = Record<ProfileMapSetting, ProfileTierMap>;
+
+const PROFILE_MAP_KEYS = ["gameTimeProfiles", "accountAgeProfiles", "gameVarietyProfiles", "streamingProfiles"] as const;
+const PROFILE_SETTING_KEYS = {
+    gameTimeProfiles: ["gameTimeProfiles"],
+    accountAgeProfiles: ["accountAgeProfiles"],
+    gameVarietyProfiles: ["gameVarietyProfiles"],
+    streamingProfiles: ["streamingProfiles"]
+} as const;
+
+const PROFILE_SETTING_CONFIG = {
+    gameTimeProfiles: { label: "Game Time", category: "game_time" },
+    accountAgeProfiles: { label: "Account Age", category: "account_age" },
+    gameVarietyProfiles: { label: "Game Variety", category: "game_variety" },
+    streamingProfiles: { label: "Streaming", category: "streaming" }
+} satisfies Record<ProfileMapSetting, { label: string; category: BadgeCategory }>;
+
+const CATEGORY_PROFILE_SETTING = {
+    game_time: "gameTimeProfiles",
+    account_age: "accountAgeProfiles",
+    game_variety: "gameVarietyProfiles",
+    streaming: "streamingProfiles"
+} satisfies Record<BadgeCategory, ProfileMapSetting>;
+
+function tierOptions(category: BadgeCategory) {
+    return [
+        { label: "Original", value: "original" },
+        ...Object.entries(BADGE_REGISTRY[category]).map(([value, tier]) => ({ label: tier.name, value }))
+    ];
+}
+
+function legacyTierOptions(category: BadgeCategory) {
+    return [
+        { label: "Original", value: "original", default: true },
+        ...Object.entries(BADGE_REGISTRY[category]).map(([value, tier]) => ({ label: tier.name, value }))
+    ];
+}
+
+function isBadgeCategory(category: string): category is BadgeCategory {
+    return Object.hasOwn(BADGE_REGISTRY, category);
+}
+
+function ProfileTierSelect({ setValue, settingKey }: PluginSettingComponentProps & { settingKey: ProfileMapSetting; }) {
+    const currentUserId = useStateFromStores([UserStore], () => UserStore.getCurrentUser()?.id);
+    const preferences = settings.use(PROFILE_SETTING_KEYS[settingKey])[settingKey];
+    const selectedTier = currentUserId ? preferences[currentUserId] ?? "original" : "original";
+
+    useEffect(() => {
+        migrateLegacyPreferences(currentUserId);
+    }, [currentUserId]);
+
+    const config = PROFILE_SETTING_CONFIG[settingKey];
+    const options = tierOptions(config.category);
+
+    return React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } },
+        React.createElement("strong", null, config.label),
+        React.createElement(Select, {
+            placeholder: config.label,
+            options,
+            isSelected: value => value === selectedTier,
+            select: (value: string) => {
+                if (!currentUserId) return;
+
+                migrateLegacyPreferences(currentUserId);
+                const next = { ...settings.store[settingKey] };
+                if (value === "original") delete next[currentUserId];
+                else next[currentUserId] = value;
+                setValue(next);
+            },
+            serialize: value => value,
+            renderOptionLabel: option => option.label,
+            renderOptionValue: selected => selected[0]?.label ?? "Original"
+        })
+    );
+}
+
+const settings = definePluginSettings({
+    selectedTier: {
+        type: OptionType.SELECT,
+        description: "Choose the tier artwork shown for Game Time badges. This does not change achievement progress or ownership.",
+        options: legacyTierOptions("game_time"),
+        hidden: true,
+        restartNeeded: false
+    },
+    accountAgeTier: {
+        type: OptionType.SELECT,
+        description: "Choose the tier artwork shown for account age badges. This does not change achievement progress or ownership.",
+        options: legacyTierOptions("account_age"),
+        hidden: true,
+        restartNeeded: false
+    },
+    gameVarietyTier: {
+        type: OptionType.SELECT,
+        description: "Choose the tier artwork shown for game variety badges. This does not change achievement progress or ownership.",
+        options: legacyTierOptions("game_variety"),
+        hidden: true,
+        restartNeeded: false
+    },
+    streamingTier: {
+        type: OptionType.SELECT,
+        description: "Choose the tier artwork shown for streaming badges. This does not change achievement progress or ownership.",
+        options: legacyTierOptions("streaming"),
+        hidden: true,
+        restartNeeded: false
+    },
+    gameTimeProfiles: {
+        type: OptionType.COMPONENT,
+        default: {} as ProfileTierMap,
+        component: props => React.createElement(ProfileTierSelect, { ...props, settingKey: "gameTimeProfiles" })
+    },
+    accountAgeProfiles: {
+        type: OptionType.COMPONENT,
+        default: {} as ProfileTierMap,
+        component: props => React.createElement(ProfileTierSelect, { ...props, settingKey: "accountAgeProfiles" })
+    },
+    gameVarietyProfiles: {
+        type: OptionType.COMPONENT,
+        default: {} as ProfileTierMap,
+        component: props => React.createElement(ProfileTierSelect, { ...props, settingKey: "gameVarietyProfiles" })
+    },
+    streamingProfiles: {
+        type: OptionType.COMPONENT,
+        default: {} as ProfileTierMap,
+        component: props => React.createElement(ProfileTierSelect, { ...props, settingKey: "streamingProfiles" })
+    },
+    profilePreferencesMigrated: {
+        type: OptionType.BOOLEAN,
+        description: "Tracks migration of existing global selections.",
+        default: false,
+        hidden: true
+    }
+});
+
+function migrateLegacyPreferences(userId: string | undefined) {
+    if (!userId || settings.store.profilePreferencesMigrated) return;
+
+    if (!Object.hasOwn(settings.store.gameTimeProfiles, userId) && settings.store.selectedTier !== "original") {
+        settings.store.gameTimeProfiles[userId] = settings.store.selectedTier;
+    }
+    if (!Object.hasOwn(settings.store.accountAgeProfiles, userId) && settings.store.accountAgeTier !== "original") {
+        settings.store.accountAgeProfiles[userId] = settings.store.accountAgeTier;
+    }
+    if (!Object.hasOwn(settings.store.gameVarietyProfiles, userId) && settings.store.gameVarietyTier !== "original") {
+        settings.store.gameVarietyProfiles[userId] = settings.store.gameVarietyTier;
+    }
+    if (!Object.hasOwn(settings.store.streamingProfiles, userId) && settings.store.streamingTier !== "original") {
+        settings.store.streamingProfiles[userId] = settings.store.streamingTier;
+    }
+
+    settings.store.selectedTier = "original";
+    settings.store.accountAgeTier = "original";
+    settings.store.gameVarietyTier = "original";
+    settings.store.streamingTier = "original";
+    settings.store.profilePreferencesMigrated = true;
+}
+
+function migrateForCurrentUser() {
+    migrateLegacyPreferences(UserStore.getCurrentUser()?.id);
+}
+
+const assetContents = {
+    "casual-mini.png": casualMini,
     "casual-tooltip.svg": casualTooltip,
     "committed-mini.png": committedMini,
     "committed-tooltip.svg": committedTooltip,
@@ -166,7 +340,8 @@ const assetContents = {    "casual-mini.png": casualMini,
     "streaming-visionary-mini.png": streamingVisionaryMini,
     "streaming-visionary-tooltip.svg": streamingVisionaryTooltip,
     "streaming-phenomenon-mini.png": streamingPhenomenonMini,
-    "streaming-phenomenon-tooltip.svg": streamingPhenomenonTooltip,} satisfies Record<string, string>;
+    "streaming-phenomenon-tooltip.svg": streamingPhenomenonTooltip
+} satisfies Record<string, string>;
 
 function categoryReferences<Category extends BadgeCategory>(category: Category): NonNullable<BadgeArtworkReferences[Category]> {
     const references: Record<string, BadgeArtworkReference> = {};
@@ -181,9 +356,106 @@ function categoryReferences<Category extends BadgeCategory>(category: Category):
     return references;
 }
 
-export const BADGE_ARTWORK_REFERENCES: BadgeArtworkReferences = {
+const BADGE_ARTWORK_REFERENCES: BadgeArtworkReferences = {
     game_time: categoryReferences("game_time"),
     account_age: categoryReferences("account_age"),
     game_variety: categoryReferences("game_variety"),
     streaming: categoryReferences("streaming")
 };
+
+function toCorePreferences(preferences: BadgeProfilePreferences): BadgePreferences {
+    return {
+        game_time: preferences.gameTimeProfiles,
+        account_age: preferences.accountAgeProfiles,
+        game_variety: preferences.gameVarietyProfiles,
+        streaming: preferences.streamingProfiles
+    };
+}
+
+function getBadgeArtwork(legacyBadgeId: string, profileOwnerId: string | undefined, preferences: BadgeProfilePreferences) {
+    const currentUserId = UserStore.getCurrentUser()?.id;
+    if (!currentUserId || profileOwnerId !== currentUserId) return;
+
+    return resolveBadgeArtwork({
+        legacyBadgeId,
+        profileOwnerId,
+        preferences: toCorePreferences(preferences),
+        artworkReferences: BADGE_ARTWORK_REFERENCES
+    });
+}
+
+const diagnosticSnapshots = new Map<string, string>();
+
+function diagnoseBadgeArtwork(path: "Mini" | "Tooltip", legacyBadgeId: string, profileOwnerId: string | undefined, preferences: BadgeProfilePreferences) {
+    const currentUserId = UserStore.getCurrentUser()?.id;
+    const artwork = getBadgeArtwork(legacyBadgeId, profileOwnerId, preferences);
+    if (!isBadgeCategory(legacyBadgeId)) return artwork;
+    const settingKey = CATEGORY_PROFILE_SETTING[legacyBadgeId];
+    const selectedTier = profileOwnerId ? preferences[settingKey][profileOwnerId] ?? "original" : undefined;
+
+    const details = {
+        legacyBadgeId,
+        profileOwnerId: profileOwnerId ?? null,
+        currentUserId: currentUserId ?? null,
+        ownerMatchesCurrentUser: Boolean(profileOwnerId && profileOwnerId === currentUserId),
+        selectedTier: selectedTier ?? "unavailable",
+        resolverReturnedCustomArtwork: Boolean(artwork),
+        selectedImageSource: artwork
+            ? path === "Mini" ? "custom PNG" : "custom SVG"
+            : "original Discord source"
+    };
+    const snapshot = JSON.stringify(details);
+    const key = `${path}:${legacyBadgeId}:${profileOwnerId ?? "<missing>"}`;
+
+    if (diagnosticSnapshots.get(key) !== snapshot) {
+        diagnosticSnapshots.set(key, snapshot);
+        console.info(path === "Mini" ? "[BadgeStyler Diagnostic][Mini]" : "[BadgeStyler Diagnostic][Tooltip]", details);
+    }
+
+    return artwork;
+}
+
+export default definePlugin({
+    name: "BadgeStyler",
+    description: "Custom visual styling for Discord achievement badges",
+    authors: [{ name: "Xavi", id: 205904290366095360n }],
+    settings,
+    profileMapKeys: PROFILE_MAP_KEYS,
+    getBadgeArtwork,
+    diagnoseBadgeArtwork,
+    start() {
+        migrateForCurrentUser();
+        UserStore.addChangeListener(migrateForCurrentUser);
+    },
+    stop() {
+        UserStore.removeChangeListener(migrateForCurrentUser);
+    },
+    patches: [
+        {
+            find: "#{intl::PROFILE_USER_BADGES}",
+            group: true,
+            replacement: [
+                {
+                    match: /function \i\(\i\)\{(?=let \i,\i,\i,\{children:\i,legacyBadgeId:\i,userId:\i)/,
+                    replace: '$&const badgeStylerSettings=$self.settings.use($self.profileMapKeys);'
+                },
+                {
+                    match: /function ek\([^)]*\)\{/,
+                    replace: '$&const badgeStylerSettings=$self.settings.use($self.profileMapKeys);'
+                },
+                {
+                    match: /(?<=\{title:)(\i)(?=,eyebrow:\i,body:)/,
+                    replace: '$self.diagnoseBadgeArtwork("Tooltip",c,_,badgeStylerSettings)?.name??$1'
+                },
+                {
+                    match: /(?<=badgeImage:)(\i)(?=,badgeName:)/,
+                    replace: '$self.diagnoseBadgeArtwork("Tooltip",c,_,badgeStylerSettings)?.tooltip??$1'
+                },
+                {
+                    match: /alt:" ","aria-hidden":!0,src:(\i)\.iconSrc\?\?\(0,(\i)\.L7\)\(\1\.icon\),className:(\i)\(\)\((\i)\.(\i),(\i)\)/,
+                    replace: 'alt:" ","aria-hidden":!0,src:$self.diagnoseBadgeArtwork("Mini",$1.id,c?.userId,badgeStylerSettings)?.mini??$1.iconSrc??(0,$2.L7)($1.icon),className:$3()($4.$5,$6)'
+                }
+            ]
+        }
+    ]
+});
