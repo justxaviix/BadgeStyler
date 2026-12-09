@@ -371,34 +371,66 @@ test("assembles a deterministic payload from matching successful evidence", asyn
     assert.deepEqual(names, ["EquilotlCli.exe", "desktop.asar", "payload-manifest.json"]);
     const manifestBytes = await readFile(result.manifestPath);
     const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    assert.deepEqual(Object.keys(manifest), [
+        "schemaVersion", "product", "releaseVersion", "targetPlatform", "sourceRevisions",
+        "equilotl", "payloadFiles", "build", "evidence"
+    ]);
+    assert.equal(manifest.schemaVersion, 2);
+    assert.equal(Object.hasOwn(manifest, "version"), false);
+    assert.equal(manifest.product, "badge-styler");
+    assert.equal(manifest.releaseVersion, "1.0.0");
+    assert.equal(manifest.targetPlatform, "windows-x64");
     assert.deepEqual(manifest.sourceRevisions, { badgeStyler: BADGE_SHA, equicord: EQUICORD_SHA });
-    assert.equal(manifest.version, "1.0.0");
+    assert.deepEqual(Object.keys(manifest["equilotl"]), ["version", "payloadFile"]);
     assert.deepEqual(manifest.equilotl, {
         version: "2.3.1",
-        platform: "windows-x64",
-        filename: "EquilotlCli.exe",
-        sha256: data.expectedEquilotlSha256,
-        byteLength: data.equilotlBytes.length
+        payloadFile: "EquilotlCli.exe"
     });
+    assert.deepEqual(manifest.payloadFiles, [
+        { path: "EquilotlCli.exe", type: "regular-file", byteLength: data.equilotlBytes.length, sha256: digest(data.equilotlBytes) },
+        { path: "desktop.asar", type: "regular-file", byteLength: data.asarBytes.length, sha256: digest(data.asarBytes) }
+    ]);
     assert.equal(EQUILOTL_VERSION, "2.3.1");
     assert.equal(EQUILOTL_PLATFORM, "windows-x64");
     assert.equal(EQUILOTL_FILENAME, "EquilotlCli.exe");
     assert.equal(EQUILOTL_SHA256, "c57c6c49fce6bdae351897a570611186c3aca19dcf441bb21c43f76d9f9066f5");
-    assert.deepEqual(manifest.evidence, {
-        stagingRunId: data.staging.runId,
-        stagingManifestSha256: digest(before[0]),
-        buildValidationRunId: data.staging.runId,
-        buildValidationId: "e5e5e5e5-e5e5-45e5-a5e5-e5e5e5e5e5e5",
-        buildValidationSha256: digest(before[1])
+    assert.deepEqual(Object.keys(manifest.build), ["command", "exitStatus", "toolchain", "artworkCount", "renderer"]);
+    assert.deepEqual(manifest.build, {
+        command: ["pnpm", "build", "--standalone"],
+        exitStatus: 0,
+        toolchain: { node: "26.14.0", npm: "11.21.3", pnpm: "12.18.0" },
+        artworkCount: 80,
+        renderer: {
+            path: "dist/desktop/renderer.js",
+            byteLength: data.build.renderer.byteLength,
+            sha256: data.build.renderer.sha256
+        }
     });
-    assert.deepEqual(manifest.files.map(file => file.path), ["EquilotlCli.exe", "desktop.asar"]);
-    for (const entry of manifest.files) {
+    assert.deepEqual(Object.keys(manifest.evidence), ["staging", "buildValidation"]);
+    assert.deepEqual(manifest.evidence, {
+        staging: { runId: data.staging.runId, manifestSha256: digest(before[0]) },
+        buildValidation: {
+            runId: data.build.runId,
+            validationId: "e5e5e5e5-e5e5-45e5-a5e5-e5e5e5e5e5e5",
+            evidenceSha256: digest(before[1])
+        }
+    });
+    assert.deepEqual(manifest.payloadFiles.map(file => file.path), ["EquilotlCli.exe", "desktop.asar"]);
+    assert.equal(manifest.payloadFiles.every(file => file.type === "regular-file"), true);
+    for (const entry of manifest.payloadFiles) {
         const bytes = await readFile(path.join(data.outputPath, entry.path));
         assert.equal(entry.byteLength, bytes.length);
         assert.equal(entry.sha256, digest(bytes));
     }
-    assert.equal(manifest.build.artworkCount, 80);
-    assert.equal(manifest.build.desktopAsar.rendererMatchesBuild, true);
+    assert.equal(manifest.payloadFiles.some(file => file.path === "payload-manifest.json"), false);
+    assert.deepEqual(Object.keys(manifest.payloadFiles[0]), ["path", "type", "byteLength", "sha256"]);
+    assert.deepEqual(Object.keys(manifest.payloadFiles[1]), ["path", "type", "byteLength", "sha256"]);
+    assert.deepEqual(Object.keys(manifest.evidence.staging), ["runId", "manifestSha256"]);
+    assert.deepEqual(Object.keys(manifest.evidence.buildValidation), ["runId", "validationId", "evidenceSha256"]);
+    assert.equal(Object.hasOwn(manifest, "files"), false);
+    assert.equal(Object.hasOwn(manifest["equilotl"], "sha256"), false);
+    assert.equal(Object.hasOwn(manifest["equilotl"], "byteLength"), false);
+    assert.equal(Object.hasOwn(manifest.build, "desktopAsar"), false);
     assert.equal(JSON.stringify(manifest).includes(data.workspace), false);
     assert.equal(names.includes(`${PACKAGE_NAME}-${PACKAGE_VERSION}.tgz`), false);
     assert.equal(names.some(name => name.toLowerCase().includes("badgestylerrb")), false);

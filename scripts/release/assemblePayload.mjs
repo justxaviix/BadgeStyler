@@ -539,45 +539,34 @@ async function cleanupCreatedOutput(outputPath, outputIdentity, parentIdentity, 
 function createPayloadManifest(context, buildValidation, inputBytes, evidenceHashes) {
     const { staging, runId, buildValidationId, badgeSha, equicordSha } = context;
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         product: PACKAGE_NAME,
-        version: staging.package.version,
+        releaseVersion: staging.package.version,
+        targetPlatform: EQUILOTL_PLATFORM,
         sourceRevisions: { badgeStyler: badgeSha, equicord: equicordSha },
         equilotl: {
             version: EQUILOTL_VERSION,
-            platform: EQUILOTL_PLATFORM,
-            filename: EQUILOTL_FILENAME,
-            sha256: inputBytes.equilotlSha256,
-            byteLength: inputBytes.equilotlBytes.length
+            payloadFile: EQUILOTL_FILENAME
         },
+        payloadFiles: [
+            { path: EQUILOTL_FILENAME, type: "regular-file", byteLength: inputBytes.equilotlBytes.length, sha256: inputBytes.equilotlSha256 },
+            { path: "desktop.asar", type: "regular-file", byteLength: inputBytes.asarBytes.length, sha256: inputBytes.asarSha256 }
+        ],
         build: {
-            command: [...BUILD_COMMAND],
-            exitStatus: 0,
+            command: [...context.build.build.command],
+            exitStatus: context.build.build.exitStatus,
             toolchain: buildValidation.toolchain,
             artworkCount: ARTWORK_COUNT,
             renderer: {
                 path: "dist/desktop/renderer.js",
                 byteLength: buildValidation.renderer.byteLength,
                 sha256: buildValidation.renderer.sha256
-            },
-            desktopAsar: {
-                path: "desktop.asar",
-                byteLength: inputBytes.asarBytes.length,
-                sha256: inputBytes.asarSha256,
-                rendererMatchesBuild: true
             }
         },
         evidence: {
-            stagingRunId: runId,
-            stagingManifestSha256: evidenceHashes.staging,
-            buildValidationRunId: runId,
-            buildValidationId,
-            buildValidationSha256: evidenceHashes.build
-        },
-        files: [
-            { path: EQUILOTL_FILENAME, byteLength: inputBytes.equilotlBytes.length, sha256: inputBytes.equilotlSha256 },
-            { path: "desktop.asar", byteLength: inputBytes.asarBytes.length, sha256: inputBytes.asarSha256 }
-        ]
+            staging: { runId, manifestSha256: evidenceHashes.staging },
+            buildValidation: { runId: context.build.runId, validationId: buildValidationId, evidenceSha256: evidenceHashes.build }
+        }
     };
 }
 
