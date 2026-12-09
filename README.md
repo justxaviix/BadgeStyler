@@ -70,7 +70,7 @@ These checks do not verify runtime integration with Discord or Equicord. Plugin 
 
 ## Project status
 
-BadgeStyler is preparing for its first official release. The current integration target is Equicord.
+BadgeStyler v1 has been released! The integration target currently is Equicord.
 
 Vencord support is planned for a future release but has not been implemented. Shared-profile functionality is also future work.
 
